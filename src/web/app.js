@@ -3611,8 +3611,13 @@ $('notify-btn').onclick = async function () {
 
     // A blocked site never sees a prompt again: requestPermission returns
     // "denied" instantly, so say where to undo it instead of blaming the user.
+    // On iOS the Home Screen app's permission lives in the phone's settings, not the browser's.
     if (Notification.permission === 'denied')
-      throw new Error('notifications are blocked for this site — allow them in the browser’s site settings (padlock icon in the address bar), then press again');
+      throw new Error(
+        ios
+          ? 'notifications are off for remaude in iPhone Settings → Notifications → remaude → Allow Notifications; if remaude is not listed there, remove the Home Screen icon, add it again and press here'
+          : 'notifications are blocked for this site — allow them in the browser’s site settings (padlock icon in the address bar), then press again'
+      );
     if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted')
       throw new Error('permission dismissed — press again and choose “Allow”');
 
