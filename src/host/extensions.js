@@ -21,9 +21,13 @@ export const LIMITS = {
   timeoutDefault: 20, // seconds
   timeoutMax: 60,
   minGapMs: 2000, // a run asked for sooner than this after the last one gets that one's result
+  actionTimeoutDefault: 120, // an action does something; it may take longer than a read
+  actionTimeoutMax: 600,
 };
 
 const ID_RE = /^[\w.-]{1,64}$/;
+const ACTION_RE = /^[\w.-]{1,32}$/;
+const isCommand = (c) => typeof c === 'string' ? c.length > 0 : Array.isArray(c) && c.length > 0 && c.every((a) => typeof a === 'string');
 
 /** Inside `root`, or null: nothing a manifest names may reach out of its folder. */
 function inside(root, rel) {
@@ -43,9 +47,26 @@ function readManifest(project, id) {
     throw new Error(`${EXT_DIR}/${id}/manifest.json is not valid JSON: ${e.message}`);
   }
   const command = m.command ?? null;
-  if (command !== null && typeof command !== 'string' && !(Array.isArray(command) && command.length && command.every((a) => typeof a === 'string')))
+  if (command !== null && !isCommand(command))
     throw new Error(`${id}: "command" must be a string or a non-empty array of strings`);
+  // Named actions: buttons the page may press. Each is a fixed command from this manifest —
+  // the page names the action, never the command or its arguments.
+  const actions = {};
+  if (m.actions != null) {
+    if (typeof m.actions !== 'object' || Array.isArray(m.actions)) throw new Error(`${id}: "actions" must be an object`);
+    for (const [name, a] of Object.entries(m.actions)) {
+      if (!ACTION_RE.test(name)) throw new Error(`${id}: action name "${name}" — letters, digits, _ . - only`);
+      if (!a || !isCommand(a.command)) throw new Error(`${id}: action "${name}" needs a "command"`);
+      actions[name] = {
+        label: String(a.label ?? name).slice(0, 60),
+        command: a.command,
+        confirm: a.confirm == null ? null : String(a.confirm).slice(0, 500),
+        timeout: Math.min(Math.max(Number(a.timeout) || LIMITS.actionTimeoutDefault, 1), LIMITS.actionTimeoutMax),
+      };
+    }
+  }
   return {
+    actions,
     id,
     dir,
     name: String(m.name ?? id).slice(0, 60),
@@ -110,7 +131,7 @@ const CSP =
 // A page in srcdoc resolves links against remaude's own address, so following
 // one would replace the extension with a copy of the app: every link click is
 // stopped here, and an #anchor is scrolled to by hand.
-const HELPER = `<script>(()=>{let n=0;const w=new Map();addEventListener('message',e=>{const d=e.data;if(e.source!==parent||!d||!d.remaude)return;if(d.remaude==='data'&&w.has(d.id)){const f=w.get(d.id);w.delete(d.id);f(d)}});window.remaude={run(){const id=++n;return new Promise(r=>{w.set(id,r);parent.postMessage({remaude:'run',id},'*')})},open(path){parent.postMessage({remaude:'open',path:String(path)},'*')}};addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(!a)return;e.preventDefault();const h=a.getAttribute('href');if(h.startsWith('#')&&h.length>1)document.getElementById(h.slice(1))?.scrollIntoView()})})();</script>`;
+const HELPER = `<script>(()=>{let n=0;const w=new Map();addEventListener('message',e=>{const d=e.data;if(e.source!==parent||!d||!d.remaude)return;if(d.remaude==='data'&&w.has(d.id)){const f=w.get(d.id);w.delete(d.id);f(d)}});window.remaude={run(){const id=++n;return new Promise(r=>{w.set(id,r);parent.postMessage({remaude:'run',id},'*')})},act(name){const id=++n;return new Promise(r=>{w.set(id,r);parent.postMessage({remaude:'act',id,name:String(name)},'*')})},open(path){parent.postMessage({remaude:'open',path:String(path)},'*')}};addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href]');if(!a)return;e.preventDefault();const h=a.getAttribute('href');if(h.startsWith('#')&&h.length>1)document.getElementById(h.slice(1))?.scrollIntoView()})})();</script>`;
 
 /** The extension's page as one self-contained document, ready for srcdoc. */
 export function buildPage(project, id) {
@@ -164,7 +185,7 @@ function killTree(child) {
   else child.kill('SIGKILL');
 }
 
-/** One run of the manifest's command in the project folder: stdout, parsed as JSON when it is. */
+/** One run of a command ({command, timeout}) in the project folder: stdout, parsed as JSON when it is. */
 function runOnce(project, m) {
   return new Promise((done) => {
     const started = Date.now();
@@ -234,6 +255,24 @@ export function runCommand(project, id) {
   });
   runs.set(key, { promise });
   return promise;
+}
+
+// One action at a time per extension, and never shared or cached: an action changes things,
+// so a second press while the first runs is refused rather than joined.
+const acting = new Set(); // "project|id"
+
+export async function runAction(project, id, name) {
+  const m = readManifest(project, id);
+  const a = Object.hasOwn(m.actions, String(name)) ? m.actions[name] : null;
+  if (!a) return { ok: false, error: `${id} has no action "${name}"`, at: Date.now() };
+  const key = `${resolve(project).toLowerCase()}|${id}`;
+  if (acting.has(key)) return { ok: false, error: 'another action of this panel is still running', at: Date.now() };
+  acting.add(key);
+  try {
+    return await runOnce(project, a);
+  } finally {
+    acting.delete(key);
+  }
 }
 
 /** A project file the page wants shown, or null if the path leaves the project. */

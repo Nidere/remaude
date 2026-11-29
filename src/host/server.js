@@ -39,7 +39,7 @@ import {
 import { DEFAULT_PROFILE, createProfile, profileDir, profileEnv, nameComplaint } from './profiles.js';
 import { RelayLink } from './relay-link.js';
 import { startNotifyInbox } from './notify-inbox.js';
-import { listExtensions, manifestOf, buildPage, runCommand, projectFile } from './extensions.js';
+import { listExtensions, manifestOf, buildPage, runCommand, runAction, projectFile } from './extensions.js';
 import { TurnTags } from './turn-tags.js';
 import { chatToMarkdown, exportFileName } from './export-md.js';
 import { threadMark, threadIdInText } from './thread-mark.js';
@@ -2662,10 +2662,12 @@ const handlers = {
     const project = extProject(chatId);
     try {
       const m = manifestOf(project, String(id));
+      // every command the panel can run is shown before it may run any: the read and each action
+      const actions = Object.fromEntries(Object.entries(m.actions).map(([k, a]) => [k, { label: a.label, confirm: a.confirm, command: a.command }]));
       if (!extIsApproved(project, m))
-        return send(ws, { type: 'ext_page', chatId, id: m.id, name: m.name, icon: m.icon, ask: { command: m.command, hash: m.hash } });
+        return send(ws, { type: 'ext_page', chatId, id: m.id, name: m.name, icon: m.icon, ask: { command: m.command, actions, hash: m.hash } });
       const { page } = buildPage(project, m.id);
-      send(ws, { type: 'ext_page', chatId, id: m.id, name: m.name, icon: m.icon, page });
+      send(ws, { type: 'ext_page', chatId, id: m.id, name: m.name, icon: m.icon, page, actions });
     } catch (e) {
       send(ws, { type: 'ext_page', chatId, id: String(id), error: String(e.message ?? e) });
     }
@@ -2690,6 +2692,24 @@ const handlers = {
       const m = manifestOf(project, String(id));
       result = extIsApproved(project, m)
         ? await runCommand(project, m.id)
+        : { ok: false, error: 'the manifest changed since it was allowed: reopen the extension', at: Date.now() };
+    } catch (e) {
+      result = { ok: false, error: String(e.message ?? e), at: Date.now() };
+    }
+    send(ws, { type: 'ext_data', chatId, id: String(id), reqId, ...result });
+  },
+
+  /**
+   * A button on the panel: one of the actions its manifest names. The confirmation, when the
+   * manifest asks for one, is drawn by the app before this is sent — the page cannot skip it.
+   */
+  async ext_act(ws, { chatId, id, name, reqId }) {
+    const project = extProject(chatId);
+    let result;
+    try {
+      const m = manifestOf(project, String(id));
+      result = extIsApproved(project, m)
+        ? await runAction(project, m.id, String(name))
         : { ok: false, error: 'the manifest changed since it was allowed: reopen the extension', at: Date.now() };
     } catch (e) {
       result = { ok: false, error: String(e.message ?? e), at: Date.now() };

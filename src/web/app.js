@@ -3399,13 +3399,23 @@ function extError(message) {
   $('ext-body').append(box);
 }
 
-function showExtPage({ id, name, page, ask, error }) {
+const cmdText = (c) => (Array.isArray(c) ? c.join(' ') : String(c));
+
+function showExtPage({ id, name, page, ask, actions, error }) {
   closeExtFrame();
+  extState.actions = actions ?? {};
   if (error) return extError(error);
   if (ask) {
     const box = el('div', 'ext-ask', '');
-    box.append(el('div', '', `«${name}» runs this command in the project folder on this machine:`));
-    box.append(el('code', '', Array.isArray(ask.command) ? ask.command.join(' ') : ask.command));
+    if (ask.command) {
+      box.append(el('div', '', `«${name}» runs this command in the project folder on this machine:`));
+      box.append(el('code', '', cmdText(ask.command)));
+    }
+    const acts = Object.entries(ask.actions ?? {});
+    if (acts.length) {
+      box.append(el('div', '', 'and has buttons that run these:'));
+      for (const [, a] of acts) box.append(el('code', '', `${a.label}: ${cmdText(a.command)}`));
+    }
     box.append(el('div', 'att-empty', "It comes from the project's repository. Allow it once; a changed manifest will ask again."));
     const yes = el('button', '', 'Allow and open');
     yes.onclick = () => {
@@ -3431,6 +3441,14 @@ window.addEventListener('message', (e) => {
   const hostId = chatHostId(activeChatId);
   if (d.remaude === 'run')
     sendTo(hostId, { type: 'ext_run', chatId: activeChatId, id: extState.current, reqId: d.id });
+  else if (d.remaude === 'act' && typeof d.name === 'string') {
+    // The confirmation is ours, outside the frame: the page can ask for an action, never skip asking.
+    const a = extState.actions?.[d.name];
+    const answer = (r) => frame.contentWindow?.postMessage({ remaude: 'data', id: d.id, at: Date.now(), ...r }, '*');
+    if (!a) return answer({ ok: false, error: `no action "${d.name}"` });
+    if (a.confirm && !confirm(`${a.label}\n\n${a.confirm}`)) return answer({ ok: false, error: 'cancelled' });
+    sendTo(hostId, { type: 'ext_act', chatId: activeChatId, id: extState.current, name: d.name, reqId: d.id });
+  }
   else if (d.remaude === 'open' && typeof d.path === 'string')
     sendTo(hostId, { type: 'ext_file', chatId: activeChatId, path: d.path });
 });

@@ -36,6 +36,7 @@ extension shows up without restarting the host — reopen the panel.
 | `entry` | optional | the page, relative to the extension folder; defaults to `index.html` |
 | `command` | optional | an array is run as is (no shell); a string goes through the shell. Working directory: the project root |
 | `timeout` | optional | seconds, 1–60, default 20 |
+| `actions` | optional | buttons the page may press — see [Actions](#actions) |
 
 **The command is asked about.** The first time the panel opens, remaude shows the
 command and runs nothing until the owner allows it. The approval is for the
@@ -84,6 +85,42 @@ refused. Text files open in the viewer, anything else downloads.
 Underneath it is `postMessage`, for anyone who prefers it directly:
 `parent.postMessage({ remaude: 'run', id }, '*')` is answered with
 `{ remaude: 'data', id, ...result }`; `{ remaude: 'open', path }` has no answer.
+
+## Actions
+
+A panel that only shows is half a panel. `actions` names the things it may *do*:
+
+```json
+"actions": {
+  "game": { "label": "Game", "command": ["node", "bin/machine.mjs", "profile", "game"], "confirm": "The pipeline stops for 6 h" },
+  "work": { "label": "Work", "command": ["node", "bin/machine.mjs", "profile", "work"], "timeout": 180 }
+}
+```
+
+| field | | |
+|---|---|---|
+| `command` | required | as the read `command`: an array runs as is, a string through the shell, in the project root |
+| `label` | optional | what the owner is asked about; defaults to the name |
+| `confirm` | optional | text of a confirmation remaude shows before running |
+| `timeout` | optional | seconds, 1–600, default 120 |
+
+Action names: letters, digits, `_ . -`, up to 32. The page presses one with
+
+```js
+const r = await remaude.act('game');   // same result shape as run()
+```
+
+and still cannot pass arguments: it names an action, the manifest says what it runs.
+
+- **Approval covers actions.** The first open shows the read command *and* every action's
+  command; nothing runs until the owner allows it, and a changed byte asks again.
+- **The confirmation is remaude's,** drawn outside the frame before the action is sent. The
+  page cannot skip it. Declined, `act()` resolves with `{ ok: false, error: 'cancelled' }`.
+- **One action at a time per extension.** A press while another action runs resolves at once
+  with an error; actions are never shared or cached the way reads are.
+- Guests never see extensions, so never their actions.
+
+Underneath: `{ remaude: 'act', id, name }`, answered like `run`.
 
 ## Limits
 
