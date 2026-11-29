@@ -3277,9 +3277,17 @@ function renderAuthProfiles(profiles, current, defaultProfile) {
   // An older host does not know a default it can move, nor how to remove an account:
   // buttons wired to nothing are worse than none.
   $('auth-profile-actions').hidden = !authDefault;
-  $('auth-make-default').hidden = authProfile === authDefault;
-  // the first account holds every account's chats; the default has to be moved first
-  $('auth-remove').hidden = authProfile === 'personal' || authProfile === authDefault;
+  // Shown always, greyed when they cannot act, with the reason written out under them — hidden
+  // buttons read as missing ones, and a phone shows no tooltips.
+  const isDefault = authProfile === authDefault;
+  const isFirst = authProfile === 'personal';
+  $('auth-make-default').disabled = isDefault;
+  $('auth-remove').disabled = isDefault || isFirst;
+  const why = [];
+  if (isDefault) why.push(`“${authProfile}” is this machine's default. To change it, pick another account above.`);
+  if (isFirst) why.push('“personal” can never be removed: every account\'s chats live in its folder.');
+  else if (isDefault) why.push('The default cannot be removed — make another account the default first.');
+  $('auth-profile-why').textContent = why.join(' ');
 }
 
 $('auth-make-default').onclick = () => {

@@ -235,6 +235,11 @@ body {
 #relay-status, #claude-auth-status { font-size: 12px; color: var(--dim); margin-bottom: 6px; }
 #relay-status.ok, #claude-auth-status.ok { color: var(--green); }
 #claude-auth-status.bad { color: var(--red); }
+#auth-profile-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px; }
+#auth-profile-actions[hidden] { display: none; }
+#auth-profile-actions button:disabled { opacity: 0.45; cursor: default; }
+#auth-profile-why { flex-basis: 100%; font-size: 11px; color: var(--dim); line-height: 1.5; }
+#auth-profile-why:empty { display: none; }
 .pair-row { display: flex; gap: 6px; margin-top: 6px; }
 .pair-row input {
   flex: 1;
