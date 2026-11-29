@@ -700,7 +700,7 @@ const handlers = {
     $('conn-dot').classList.remove('on');
   },
 
-  settings({ userName, projectsRoot, permJudge, relay, claudeAuth, profiles, profile, serverMode, cli, _host }) {
+  settings({ userName, projectsRoot, permJudge, relay, claudeAuth, profiles, profile, defaultProfile, serverMode, cli, _host }) {
     // these belong to the computer that answered, not to the app: with several
     // hosts connected, saving them anywhere else configures a stranger
     settingsHost = hostKey(_host);
@@ -716,7 +716,7 @@ const handlers = {
     // typed into it. Only an opening refills the text.
     if ($('host-settings').hidden) $('set-prompt').value = hostStates.get(settingsHost)?.hostPrompt ?? '';
     renderRelayStatus(relay);
-    renderAuthProfiles(profiles ?? [], profile);
+    renderAuthProfiles(profiles ?? [], profile, defaultProfile);
     renderClaudeAuth(claudeAuth);
     renderServerMode(serverMode);
     renderCli(cli);
@@ -765,6 +765,11 @@ const handlers = {
   profile_created({ profile }) {
     authProfile = profile;
     sendTo(settingsTarget(), { type: 'claude_login_start', profile });
+  },
+
+  /** Off the list; show the default account's block again. */
+  profile_deleted() {
+    sendTo(settingsTarget(), { type: 'get_settings' });
   },
 
   relay_status(relay) {
@@ -3056,12 +3061,19 @@ function openPrompt(scope, title, hint, text, hostState) {
     const select = $('prompt-profile');
     const fallback = hostState?.defaultProfile ?? 'personal';
     select.innerHTML = '';
+    // "default" follows the machine when its default account moves; a named account stays put —
+    // the default one too, picked by name.
+    const follow = el('option', '', `default (now ${fallback})`);
+    follow.value = '';
+    select.append(follow);
     for (const name of hostState?.profiles ?? [fallback]) {
-      const option = el('option', '', name === fallback ? `default (${fallback})` : name);
-      option.value = name === fallback ? '' : name;
-      option.selected = (scope.profile ?? '') === option.value;
+      const option = el('option', '', name);
+      option.value = name;
       select.append(option);
     }
+    // an account since removed from the list is what the host treats as "default" too
+    const known = (hostState?.profiles ?? []).includes(scope.profile);
+    select.value = known ? scope.profile : '';
   }
   $('prompt-panel').hidden = false;
   $('prompt-text').focus();
@@ -3245,12 +3257,16 @@ function openHostSettings(hostId) {
 let authProfile = 'personal';
 const NEW_PROFILE = ' new';
 
-function renderAuthProfiles(profiles, current) {
+// The account every project set to "default" is worked on under — a choice of the machine.
+let authDefault = null;
+
+function renderAuthProfiles(profiles, current, defaultProfile) {
   const select = $('auth-profile');
   authProfile = current ?? profiles[0] ?? 'personal';
+  authDefault = defaultProfile ?? null;
   select.innerHTML = '';
   for (const name of profiles) {
-    const option = el('option', '', name);
+    const option = el('option', '', name === authDefault ? `${name} — default` : name);
     option.value = name;
     option.selected = name === authProfile;
     select.append(option);
@@ -3258,7 +3274,24 @@ function renderAuthProfiles(profiles, current) {
   const add = el('option', '', '+ add an account…');
   add.value = NEW_PROFILE;
   select.append(add);
+  // An older host does not know a default it can move, nor how to remove an account:
+  // buttons wired to nothing are worse than none.
+  $('auth-profile-actions').hidden = !authDefault;
+  $('auth-make-default').hidden = authProfile === authDefault;
+  // the first account holds every account's chats; the default has to be moved first
+  $('auth-remove').hidden = authProfile === 'personal' || authProfile === authDefault;
 }
+
+$('auth-make-default').onclick = () => {
+  const target = settingsTarget();
+  sendTo(target, { type: 'set_default_profile', profile: authProfile });
+  sendTo(target, { type: 'get_settings', profile: authProfile });
+};
+
+$('auth-remove').onclick = () => {
+  if (!confirm(`Remove the account “${authProfile}” from this machine?\n\nProjects that use it go back to the default (${authDefault}). Its folder stays on disk: adding “${authProfile}” again brings it back signed in.`)) return;
+  sendTo(settingsTarget(), { type: 'delete_profile', profile: authProfile });
+};
 
 $('auth-profile').addEventListener('change', function () {
   if (this.value !== NEW_PROFILE) {

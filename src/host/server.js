@@ -36,7 +36,7 @@ import {
   isSessionId,
   copySession,
 } from './transcripts.js';
-import { DEFAULT_PROFILE, createProfile, profileDir, profileEnv } from './profiles.js';
+import { DEFAULT_PROFILE, createProfile, profileDir, profileEnv, nameComplaint } from './profiles.js';
 import { RelayLink } from './relay-link.js';
 import { startNotifyInbox } from './notify-inbox.js';
 import { listExtensions, manifestOf, buildPage, runCommand, projectFile } from './extensions.js';
@@ -146,10 +146,25 @@ function allProfiles() {
   return [DEFAULT_PROFILE, ...(config.profiles ?? [])];
 }
 
+/**
+ * The machine's default account: the one every project that has not picked its own is worked
+ * on under. The owner chooses it; until they do it is the account that was always here.
+ * A default that is no longer on the list falls back rather than failing.
+ */
+function defaultProfileName() {
+  const chosen = config.defaultProfile;
+  return chosen && allProfiles().includes(chosen) ? chosen : DEFAULT_PROFILE;
+}
+
 /** Which account a project is worked on under. An unknown one falls back rather than failing. */
 function profileOf(projectPath) {
   const chosen = config.projectProfiles?.[resolve(projectPath)];
-  return chosen && allProfiles().includes(chosen) ? chosen : DEFAULT_PROFILE;
+  return chosen && allProfiles().includes(chosen) ? chosen : defaultProfileName();
+}
+
+/** Put to sleep the idle chats of these projects, so their next message starts them under the account they now have. */
+function sleepIdleChats(projects) {
+  for (const project of projects) for (const chat of project.chats.values()) if (chat.status === 'idle') chat.sleep();
 }
 
 /**
@@ -2083,7 +2098,7 @@ function stateSnapshot() {
     // the owner's two editable prompt levels, so the settings popups open filled in
     hostPrompt: config.hostPrompt ?? '',
     profiles: allProfiles(),
-    defaultProfile: DEFAULT_PROFILE,
+    defaultProfile: defaultProfileName(),
     projects: [...agent.projects.values()].map((p) => ({
       path: p.path,
       name: config.projectNames?.[p.path] ?? null,
@@ -3068,11 +3083,54 @@ const handlers = {
    */
   async create_profile(ws, { name }) {
     const value = String(name ?? '').trim();
-    await createProfile(value);
+    if (allProfiles().includes(value)) throw new Error(`“${value}” is already on the list`);
+    // An account removed from the list keeps its directory (see delete_profile), so adding the
+    // same name again takes it back — still signed in — instead of refusing because it exists.
+    const complaint = nameComplaint(value);
+    if (complaint) throw new Error(complaint);
+    if (!existsSync(profileDir(value))) await createProfile(value);
     config.profiles = [...(config.profiles ?? []), value];
     saveConfig(config);
     broadcast(stateSnapshot());
     send(ws, { type: 'profile_created', profile: value });
+  },
+
+  /**
+   * The machine's default account. Every project that has not picked its own follows it, so the
+   * change reaches them at once: their idle chats are put to sleep and start under the new account
+   * with their next message; a chat in the middle of a turn finishes it and changes next time.
+   */
+  set_default_profile(ws, { profile }) {
+    const value = String(profile ?? '');
+    if (!allProfiles().includes(value)) throw new Error(`no such account: ${value}`);
+    if (value === defaultProfileName()) return;
+    const following = [...agent.projects.values()].filter((p) => !config.projectProfiles?.[p.path]);
+    if (value === DEFAULT_PROFILE) delete config.defaultProfile;
+    else config.defaultProfile = value;
+    saveConfig(config);
+    sleepIdleChats(following);
+    broadcast(stateSnapshot());
+  },
+
+  /**
+   * Take an account off the list. Not the one that was always here — every other account's chats
+   * and settings live in its directory — and not the default, which has to be moved first.
+   * Projects that had picked it go back to the default. Its directory stays on disk: it holds the
+   * login and junctions into the shared chats, and deleting through a junction is how chats get
+   * lost. Adding the same name later takes it back.
+   */
+  delete_profile(ws, { profile }) {
+    const value = String(profile ?? '');
+    if (value === DEFAULT_PROFILE) throw new Error(`“${DEFAULT_PROFILE}” holds every account's chats and cannot be removed`);
+    if (!(config.profiles ?? []).includes(value)) throw new Error(`no such account: ${value}`);
+    if (value === defaultProfileName()) throw new Error(`“${value}” is this machine's default — make another account the default first`);
+    const moved = [...agent.projects.values()].filter((p) => config.projectProfiles?.[p.path] === value);
+    for (const p of moved) delete config.projectProfiles[p.path];
+    config.profiles = config.profiles.filter((n) => n !== value);
+    saveConfig(config);
+    sleepIdleChats(moved);
+    broadcast(stateSnapshot());
+    send(ws, { type: 'profile_deleted', profile: value, dir: profileDir(value) });
   },
 
   /**
@@ -3084,13 +3142,15 @@ const handlers = {
   set_project_profile(ws, { path, profile }) {
     const project = agent.findProject(resolve(path));
     if (!project) throw new Error('no such project');
-    const value = profile && profile !== DEFAULT_PROFILE ? String(profile) : null;
+    // Empty means "follow the machine's default"; any account name — the default one included —
+    // is a choice that stays when the default moves.
+    const value = profile ? String(profile) : null;
     if (value && !allProfiles().includes(value)) throw new Error(`no such profile: ${value}`);
     config.projectProfiles ??= {};
     if (value) config.projectProfiles[project.path] = value;
     else delete config.projectProfiles[project.path];
     saveConfig(config);
-    for (const chat of project.chats.values()) if (chat.status === 'idle') chat.sleep();
+    sleepIdleChats([project]);
     broadcast(stateSnapshot());
   },
 
@@ -3159,7 +3219,8 @@ const handlers = {
     sendChatMeta(chatId);
   },
 
-  async get_settings(ws, { profile } = {}) {
+  async get_settings(ws, { profile: asked } = {}) {
+    const profile = asked && allProfiles().includes(asked) ? asked : defaultProfileName();
     send(ws, {
       type: 'settings',
       userName,
@@ -3171,7 +3232,8 @@ const handlers = {
         url: config.relay?.url ?? RELAY_DEFAULT_URL ?? '',
       },
       profiles: allProfiles(),
-      profile: profile ?? DEFAULT_PROFILE,
+      defaultProfile: defaultProfileName(),
+      profile,
       claudeAuth: await claudeAuthStatus(profile),
       serverMode: await serverModeStatus(),
       cli: await cliStatus(),
