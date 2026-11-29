@@ -38,6 +38,7 @@ import {
 } from './transcripts.js';
 import { DEFAULT_PROFILE, createProfile, profileDir, profileEnv } from './profiles.js';
 import { RelayLink } from './relay-link.js';
+import { startNotifyInbox } from './notify-inbox.js';
 import { listExtensions, manifestOf, buildPage, runCommand, projectFile } from './extensions.js';
 import { TurnTags } from './turn-tags.js';
 import { chatToMarkdown, exportFileName } from './export-md.js';
@@ -1709,6 +1710,13 @@ async function refreshLimits(force = false) {
 // config; there are no hardcoded domains in the code — anyone can deploy this project.
 const RELAY_DEFAULT_URL = process.env.REMAUDE_RELAY_URL ?? config.relayUrl ?? null;
 let relayLink = null;
+let relayUp = false;
+// ~/.remaude/notify/*.json from programs on this machine → pushes to the owner (notify-inbox.js).
+const notifyInbox = startNotifyInbox({
+  dir: join(homedir(), '.remaude', 'notify'),
+  canSend: () => relayUp && relayLink != null,
+  send: (p) => relayLink.push(p),
+});
 const virtualClients = new Map(); // id -> VirtualClient
 const pendingDeviceApprovals = new Map(); // code -> the ws waiting for the relay's answer
 
@@ -1897,7 +1905,9 @@ function startRelay() {
   });
   relayLink.on('status', (up) => {
     console.log(`relay ${up ? 'connected' : 'disconnected'}`);
+    relayUp = up;
     if (up) announceShares();
+    if (up) notifyInbox.tick(); // whatever piled up while the relay was away goes now
     broadcast({ type: 'relay_status', paired: true, connected: up });
   });
   relayLink.on('device_approved', (code, ok) => {
