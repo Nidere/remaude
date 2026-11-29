@@ -3596,6 +3596,15 @@ function notifyStatus(text, ok = false) {
 $('notify-btn').onclick = async function () {
   try {
     notifyStatus('');
+    // iOS lets only a Home Screen app show web notifications; a Safari or Chrome tab there is
+    // refused whatever its site settings say — and the "padlock" advice below sends the person
+    // looking for a switch that does not exist.
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+    if (ios && !standalone)
+      throw new Error('on iPhone, notifications only work in the Home Screen app: open this page in Safari, Share → Add to Home Screen, start remaude from that icon, then press here again');
+    if (!('Notification' in window) || !('PushManager' in window))
+      throw new Error('this browser cannot receive web notifications');
     const keyRes = await fetch('/api/push/key');
     if (!keyRes.ok) throw new Error('notifications only work through the relay, not on localhost');
     const { publicKey } = await keyRes.json();
