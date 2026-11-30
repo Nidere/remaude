@@ -940,6 +940,7 @@ body.guest #permission-mode,
 body.guest #model-select,
 body.guest #effort-select,
 body.guest #stop-btn,
+body.guest #mic-btn,
 body.guest #limits,
 body.guest .new-chat,
 body.guest .project-actions,
@@ -1449,7 +1450,7 @@ body.editing .project.drop-target { outline: 2px solid var(--accent); background
 }
 #stop-btn { background: var(--red); }
 
-#attach-btn, #secret-btn {
+#attach-btn, #secret-btn, #mic-btn {
   background: var(--bg-3);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -1460,7 +1461,11 @@ body.editing .project.drop-target { outline: 2px solid var(--accent); background
   cursor: pointer;
   flex-shrink: 0;
 }
-#attach-btn:hover, #secret-btn:hover { border-color: var(--accent); }
+#attach-btn:hover, #secret-btn:hover, #mic-btn:hover:not(:disabled) { border-color: var(--accent); }
+/* 🎤: grey when dictation cannot work here (the title says why), red while recording, dim while the text is on its way */
+#mic-btn:disabled { opacity: 0.4; cursor: default; }
+#mic-btn.recording { background: var(--red); border-color: var(--red); font-size: 12px; font-variant-numeric: tabular-nums; }
+#mic-btn.busy { opacity: 0.6; cursor: progress; }
 /* 🔒 on: the box says plainly that what is typed will not be said in the chat */
 #composer.secret #secret-btn { background: #6b4e16; border-color: #e0a526; }
 #composer.secret #input { border-color: #e0a526; background: #1f1a10; }

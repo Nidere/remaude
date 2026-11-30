@@ -2839,6 +2839,132 @@ function sendAsImage(i) {
   addImageAttachment(src);
 }
 
+// ---------- dictation: record here, the relay turns it into text via OpenAI ----------
+// The text lands in the box at the cursor and is not sent: speech recognition is good,
+// not perfect, and the person reads it before it goes.
+const mic = { recorder: null, chunks: [], startedAt: 0, timer: null, busy: false };
+const MIC_MAX_MS = 10 * 60e3; // a forgotten recording should not run until the 25 MB cap
+
+function setMicUnavailable(reason) {
+  $('mic-btn').disabled = true;
+  $('mic-btn').title = `Dictation is off: ${reason}`;
+}
+
+async function probeDictation() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined')
+    return setMicUnavailable('this browser cannot record audio');
+  try {
+    const r = await fetch('/api/transcribe');
+    // the local host serves the UI too, but only the relay holds the key
+    if (!r.ok) return setMicUnavailable('dictation works only through the relay');
+    const s = await r.json();
+    if (!s.ok) return setMicUnavailable(s.reason ?? 'not available');
+    $('mic-btn').disabled = false;
+    $('mic-btn').title = 'Dictate: press to start, press again to stop';
+  } catch {
+    setMicUnavailable('dictation works only through the relay');
+  }
+}
+probeDictation();
+
+function micReport(text) {
+  if (activeChatId) appendTo(activeChatId, el('div', 'error-banner', text));
+  else alert(text);
+}
+
+function insertDictated(text) {
+  text = text.trim();
+  if (!text) return;
+  const box = $('input');
+  const start = box.selectionStart ?? box.value.length;
+  const end = box.selectionEnd ?? start;
+  const before = box.value.slice(0, start);
+  const after = box.value.slice(end);
+  const pad = before && !/\s$/.test(before) ? ' ' : '';
+  const tail = after && !/^\s/.test(after) ? ' ' : '';
+  box.value = before + pad + text + tail + after;
+  const caret = (before + pad + text).length;
+  box.setSelectionRange(caret, caret);
+  autoGrowInput(box);
+  box.focus();
+  // the input listener counts only typed text as a draft; dictated text is typed by other means
+  if (!secretMode && activeChatId) {
+    getChat(activeChatId).draftAt = saveDraft(activeChatId, box.value);
+    pushDraft(activeChatId, box.value);
+  }
+}
+
+function micTick() {
+  const s = Math.floor((Date.now() - mic.startedAt) / 1000);
+  $('mic-btn').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  if (Date.now() - mic.startedAt > MIC_MAX_MS) stopDictation();
+}
+
+async function startDictation() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    return micReport(`no access to the microphone: ${e.message || e.name}`);
+  }
+  // Chrome and Firefox record webm/opus, Safari only mp4 — both go to OpenAI as they are
+  const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
+  const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  mic.recorder = rec;
+  mic.chunks = [];
+  rec.ondataavailable = (e) => e.data.size && mic.chunks.push(e.data);
+  rec.onstop = () => {
+    stream.getTracks().forEach((t) => t.stop());
+    sendDictation(new Blob(mic.chunks, { type: rec.mimeType || type || 'audio/webm' }));
+  };
+  rec.start(1000);
+  mic.startedAt = Date.now();
+  $('mic-btn').classList.add('recording');
+  $('mic-btn').title = 'Recording: press to stop';
+  micTick();
+  mic.timer = setInterval(micTick, 500);
+}
+
+function stopDictation() {
+  clearInterval(mic.timer);
+  mic.timer = null;
+  if (mic.recorder?.state === 'recording') mic.recorder.stop();
+  mic.recorder = null;
+  $('mic-btn').classList.remove('recording');
+  $('mic-btn').textContent = '🎤';
+}
+
+async function sendDictation(blob) {
+  if (blob.size < 1000) return; // a tap, not speech
+  mic.busy = true;
+  $('mic-btn').classList.add('busy');
+  $('mic-btn').textContent = '…';
+  $('mic-btn').title = 'Turning speech into text…';
+  try {
+    const r = await fetch('/api/transcribe', {
+      method: 'POST',
+      headers: { 'content-type': blob.type },
+      body: blob,
+    });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(out.error ?? `relay answered ${r.status}`);
+    insertDictated(out.text ?? '');
+  } catch (e) {
+    micReport(`dictation failed: ${e.message}`);
+  } finally {
+    mic.busy = false;
+    $('mic-btn').classList.remove('busy');
+    $('mic-btn').textContent = '🎤';
+    $('mic-btn').title = 'Dictate: press to start, press again to stop';
+  }
+}
+
+$('mic-btn').onclick = () => {
+  if (mic.busy) return;
+  if (mic.recorder) stopDictation();
+  else startDictation();
+};
+
 const attachAny = (file) => (file.type.startsWith('image/') ? addImageAttachment(file) : addFileAttachment(file));
 
 $('attach-btn').onclick = () => $('file-input').click();

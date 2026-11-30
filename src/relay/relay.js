@@ -22,6 +22,14 @@ const WHITELIST = (process.env.WHITELIST ?? '')
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
 const STATE_PATH = process.env.STATE_PATH ?? '/opt/remaude/relay-state.json';
+// Dictation. Without a key the relay works as before, only the 🎤 button stays grey.
+const OPENAI_KEY = process.env.OPENAI_API_KEY ?? '';
+const TRANSCRIBE_MODEL = process.env.TRANSCRIBE_MODEL ?? 'gpt-4o-transcribe';
+// A hint, not an instruction: the model takes it as preceding speech, so it learns the
+// vocabulary and that English words stay in Latin letters inside Russian sentences.
+const TRANSCRIBE_PROMPT =
+  process.env.TRANSCRIBE_PROMPT ??
+  'Разговор программиста с ассистентом, по-русски, с английскими терминами латиницей: remaude, relay, host, deploy, commit, push, Claude, OpenAI, Node, npm, PowerShell, GitHub, VPS, API, UI, CSS, JSON, websocket.';
 const WEB_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 
 const MIME = {
@@ -239,6 +247,18 @@ async function readBody(req) {
   return data;
 }
 
+/** The whole body as bytes, or null once it grows past `limit`. */
+async function readBuffer(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 const httpServer = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, BASE_URL);
@@ -428,6 +448,48 @@ const httpServer = createServer(async (req, res) => {
           expiresInMinutes: 10,
         })
       );
+      return;
+    }
+
+    // -- dictation: the browser records, we hand the audio to OpenAI and give back text.
+    // Owners only, on a trusted device: the key is paid for, and a guest has no business spending it.
+    // GET answers whether the button should work at all; a local host has no such route and says 404.
+    if (url.pathname === '/api/transcribe') {
+      const allowed = Boolean(email && readDevice(req) === email && WHITELIST.includes(email));
+      if (req.method === 'GET') {
+        const reason = !OPENAI_KEY ? 'no OpenAI key on the relay' : !allowed ? 'only the owner can dictate' : null;
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: !reason, reason }));
+        return;
+      }
+      if (req.method !== 'POST' || !allowed || !OPENAI_KEY) {
+        res.writeHead(!OPENAI_KEY ? 503 : 401).end();
+        return;
+      }
+      const audio = await readBuffer(req, 24 * 1024 * 1024); // OpenAI takes up to 25 MB
+      if (!audio) {
+        res.writeHead(413, { 'content-type': 'application/json' }).end('{"error":"recording too long"}');
+        return;
+      }
+      const type = (req.headers['content-type'] ?? 'audio/webm').split(';')[0];
+      const ext = { 'audio/mp4': 'mp4', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/wav': 'wav' }[type] ?? 'webm';
+      const form = new FormData();
+      form.append('file', new Blob([audio], { type }), `speech.${ext}`);
+      form.append('model', TRANSCRIBE_MODEL);
+      form.append('prompt', TRANSCRIBE_PROMPT);
+      const r = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${OPENAI_KEY}` },
+        body: form,
+      });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        console.error('transcribe:', r.status, out?.error?.message);
+        res
+          .writeHead(502, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ error: `OpenAI ${r.status}: ${out?.error?.message ?? 'no answer'}` }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: out.text ?? '' }));
       return;
     }
 

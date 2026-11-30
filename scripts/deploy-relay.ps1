@@ -2,6 +2,7 @@
 # they are not in the repository:
 #   remaude/google-oauth  {clientId, clientSecret}
 #   remaude/relay-deploy  {instanceIp, domain, whitelist, contactEmail, sshKeyPath}
+#   remaude/openai        {apiKey}  - optional: without it dictation (the mic button) is off
 $ErrorActionPreference = 'Stop'
 $region = if ($env:REMAUDE_AWS_REGION) { $env:REMAUDE_AWS_REGION } else { 'eu-central-1' }
 
@@ -11,6 +12,8 @@ function Get-Secret($id) {
 
 $oauth = Get-Secret 'remaude/google-oauth'
 $cfg = Get-Secret 'remaude/relay-deploy'
+$openaiKey = ''
+try { $openaiKey = (Get-Secret 'remaude/openai').apiKey } catch { Write-Host 'no remaude/openai secret - dictation stays off' }
 
 $pem = $cfg.sshKeyPath -replace '^~', $env:USERPROFILE
 $target = "ubuntu@$($cfg.instanceIp)"
@@ -26,6 +29,7 @@ $envContent = @(
   "CONTACT_EMAIL=$($cfg.contactEmail)"
   'PORT=8080'
   'STATE_PATH=/opt/remaude/relay-state.json'
+  "OPENAI_API_KEY=$openaiKey"
 ) -join "`n"
 $tmpEnv = "$env:TEMP\remaude-relay.env"
 [IO.File]::WriteAllText($tmpEnv, $envContent + "`n", [Text.UTF8Encoding]::new($false))
