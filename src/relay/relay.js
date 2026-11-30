@@ -489,6 +489,12 @@ const httpServer = createServer(async (req, res) => {
           .end(JSON.stringify({ error: `OpenAI ${r.status}: ${out?.error?.message ?? 'no answer'}` }));
         return;
       }
+      // what came in and what came out, never the words or the sound: when a long
+      // recording comes back as one short phrase, this says whether the audio was
+      // short already (the browser lost it) or the model dropped it
+      console.log(
+        `transcribe: ${(audio.length / 1024).toFixed(0)} KB ${type}, audio tokens ${out.usage?.input_token_details?.audio_tokens ?? '?'}, ${(out.text ?? '').length} chars`
+      );
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: out.text ?? '' }));
       return;
     }
