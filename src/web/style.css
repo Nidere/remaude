@@ -1467,28 +1467,38 @@ body.editing .project.drop-target { outline: 2px solid var(--accent); background
 #mic-btn.recording { background: var(--red); border-color: var(--red); font-size: 12px; font-variant-numeric: tabular-nums; }
 #mic-btn.busy { opacity: 0.6; cursor: progress; }
 
-/* draft cards: dictated pieces waiting at the foot of the feed, each with its own buttons */
-.draft-cards { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
-.draft-card {
+/* the dictated draft: one block at the foot of the feed, its pieces as paragraphs,
+   each with a small ✎ ✕ of its own, and one row of buttons for the whole */
+.draft-block {
   flex-shrink: 0;
   border: 1px dashed var(--accent);
   border-radius: 12px;
   background: var(--bg-2);
-  padding: 10px 12px;
-  display: flex; flex-direction: column; gap: 8px;
+  padding: 4px 10px 8px;
 }
-.draft-text { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.5; cursor: text; }
+.draft-piece { display: flex; gap: 6px; align-items: flex-start; padding: 6px 0; }
+.draft-piece + .draft-piece { border-top: 1px solid var(--border); }
+.piece-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.45; cursor: text; }
+.draft-piece.pending .piece-text { color: var(--dim); font-style: italic; cursor: default; }
+.draft-piece.failed .piece-text { color: var(--red); cursor: default; }
+.piece-tools { display: flex; gap: 2px; flex-shrink: 0; }
+.piece-tools button {
+  background: none; border: none; color: var(--dim); cursor: pointer;
+  width: 26px; height: 24px; border-radius: 6px; font-size: 13px; padding: 0;
+}
+.piece-tools button:hover { background: var(--bg-3); color: var(--text); }
 .draft-edit {
-  width: 100%; box-sizing: border-box; min-height: 120px; resize: none; overflow: hidden;
+  flex: 1; min-width: 0; box-sizing: border-box; min-height: 60px; resize: none; overflow: hidden;
   background: var(--bg-3); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
-  padding: 8px; font: inherit; line-height: 1.5;
+  padding: 6px 8px; font: inherit; line-height: 1.45;
 }
-.draft-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.draft-actions { display: flex; gap: 6px; justify-content: flex-end; padding-top: 6px; border-top: 1px solid var(--border); }
 .draft-actions button {
   background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px;
-  color: var(--text); padding: 6px 12px; cursor: pointer; font-size: 14px;
+  color: var(--text); padding: 4px 10px; cursor: pointer; font-size: 13px;
 }
-.draft-actions .draft-del { margin-right: auto; }
+.draft-actions button:disabled { opacity: 0.45; cursor: default; }
+.draft-actions .draft-clear { margin-right: auto; }
 .draft-actions .draft-send { background: var(--accent); border-color: var(--accent); color: #10141f; }
 /* 🔒 on: the box says plainly that what is typed will not be said in the chat */
 #composer.secret #secret-btn { background: #6b4e16; border-color: #e0a526; }
