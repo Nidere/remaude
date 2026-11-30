@@ -259,10 +259,10 @@ ok('✎ edits a piece in place, and dictation goes to its cursor');
 // 11. ➤ sends the whole block as one message, pieces as paragraphs; the box stays
 await blockButton('.draft-send');
 await wait(300);
-if (sends.length !== 1 || sends[0].content !== `${edited}\n\n${PHRASES[1]}`) await fail(`the send carried ${JSON.stringify(sends.map((s) => s.content))}`);
+if (sends.length !== 1 || sends[0].content !== `🎤 ${edited}\n\n${PHRASES[1]}`) await fail(`the send carried ${JSON.stringify(sends.map((s) => s.content))}`);
 if (await blocks()) await fail('the block stayed after sending');
 if ((await box()) !== `привет ${intoBox}`) await fail('sending the block touched the box');
-ok('➤ sends the whole block as one message, and leaves the box alone');
+ok('➤ sends the whole block as one 🎤 message, and leaves the box alone');
 
 // 12. ⤓ moves the whole block into the box, after what is there
 await dictateOutside();
@@ -284,6 +284,28 @@ if (await blocks()) await fail('Clear did not delete the block');
 const boxHeight = await q(`document.getElementById('input').getBoundingClientRect().height`);
 if (boxHeight < 30) await fail(`the box is ${boxHeight}px tall`);
 ok('✕ deletes one piece, Clear the whole block; the box is whole');
+
+// 14. from the box: typed only — no mark; with something dictated into it — 🎤
+await page.focus('#input');
+await page.keyboard.down('Control');
+await page.keyboard.press('KeyA');
+await page.keyboard.up('Control');
+await page.keyboard.press('Backspace'); // emptied by hand: what was dictated into it is gone
+await page.keyboard.type('набрано руками');
+await q(`document.getElementById('send-btn').click()`);
+await wait(300);
+if (sends.at(-1).content !== 'набрано руками') await fail(`a typed message went as "${sends.at(-1).content}"`);
+await page.focus('#input');
+await page.click('#mic-btn');
+await recording();
+await wait(1500);
+await stop();
+await settled();
+const said = await box();
+await q(`document.getElementById('send-btn').click()`);
+await wait(300);
+if (sends.at(-1).content !== `🎤 ${said.trim()}`) await fail(`a dictated box went as "${sends.at(-1).content}"`);
+ok('a typed message goes unmarked, one dictated into the box goes with 🎤');
 
 if (problems.length) await fail('errors on the page');
 console.log('all dictation checks passed');

@@ -2535,7 +2535,7 @@ function sendMessage() {
     return;
   }
   if (secretMode) return sendSecret();
-  const content = currentContent();
+  const content = currentContent(voiceMarked($('input').value.trim(), getChat(activeChatId).boxDictated));
   if (!content) return;
   // Never swallow a message: if this chat is not one the host currently reports
   // (still connecting, or the id died with a host restart), say so and keep the
@@ -2565,6 +2565,7 @@ function sendMessage() {
   if (chat) {
     chat.draftText = '';
     chat.draftAtt = [];
+    chat.boxDictated = false;
     // the text is not forgotten until the host confirms it arrived: a socket
     // that dies between here and there would otherwise take it with it
     chat.pendingSend = { localId, text };
@@ -2722,6 +2723,7 @@ function autoGrowInput(el) {
 }
 $('input').addEventListener('input', function (e) {
   autoGrowInput(this);
+  if (!this.value.trim() && activeChatId) getChat(activeChatId).boxDictated = false;
   if (e && !e.isTrusted) return; // only a person typing counts as a draft
   if (secretMode) return; // a secret is never kept as a draft
   const at = saveDraft(activeChatId, this.value);
@@ -3039,16 +3041,23 @@ draftBlock.querySelector('.draft-tobox').onclick = () => {
   const box = $('input');
   box.value = box.value.trim() ? `${box.value.replace(/\s+$/, '')}\n\n${text}` : text;
   autoGrowInput(box);
+  getChat(activeChatId).boxDictated = true;
   removePieces(readyPieces().map((c) => c.id)); // persists the box together with what is left
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
 };
 draftBlock.querySelector('.draft-send').onclick = sendDraftBlock;
 
+// A dictated message says so at its very start: speech recognition gets names and
+// terms wrong and guesses the punctuation, and the session is told (in the remaude
+// prompt, under "Voice messages") to read a 🎤 message as speech and ask when unsure.
+const VOICE_MARK = '🎤 ';
+const voiceMarked = (text, dictated) => (dictated && text && !text.startsWith(VOICE_MARK.trim()) ? VOICE_MARK + text : text);
+
 /** The dictated draft goes out as one message; the box stays as it is. */
 function sendDraftBlock() {
-  const text = draftBlockText();
-  if (!text || activeCards().some((c) => c.state === 'pending')) return;
+  const text = voiceMarked(draftBlockText(), true);
+  if (!draftBlockText() || activeCards().some((c) => c.state === 'pending')) return;
   if (!liveChats.has(activeChatId)) {
     appendTo(activeChatId, el('div', 'error-banner', 'not connected to this chat yet — the draft was not sent'));
     return;
@@ -3108,6 +3117,7 @@ function insertDictated(text, target) {
     box.value = r.value;
     autoGrowInput(box);
     if (document.activeElement === box) box.setSelectionRange(r.caret, r.caret);
+    if (activeChatId) getChat(activeChatId).boxDictated = true;
     persistDraft();
     return;
   }
