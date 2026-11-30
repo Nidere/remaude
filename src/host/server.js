@@ -2319,7 +2319,7 @@ const handlers = {
   },
 
   /** What is being typed into this chat, kept where a browser cannot lose it. */
-  save_draft(ws, { chatId, text, at }) {
+  save_draft(ws, { chatId, text, at, card }) {
     const chat = findChatSafe(chatId);
     if (!chat) return; // typing into a chat this host no longer knows — see history()
     const body = String(text ?? '');
@@ -2331,7 +2331,8 @@ const handlers = {
     if (known && known.at > stamp) return;
     for (const id of sessionIdsOf(chat)) delete drafts[id]; // one draft per chat, under its current id
     delete drafts[chat.id];
-    if (body.trim()) drafts[key] = { text: body, at: stamp };
+    // card: the draft is shown as a card in the feed (a dictated one), not in the box
+    if (body.trim()) drafts[key] = card ? { text: body, at: stamp, card: true } : { text: body, at: stamp };
     saveDrafts();
     // the person's other devices should see it appear
     for (const c of clients)

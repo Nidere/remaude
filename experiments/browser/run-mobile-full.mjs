@@ -28,7 +28,8 @@ const PLAIN = '1. Technical Game Designer\n2. What you bring: *опыт* с Unit
 const server = createServer(async (req, res) => {
   const path = req.url === '/' ? '/index.html' : req.url.split('?')[0];
   try {
-    res.writeHead(200, { 'content-type': MIME[extname(path)] ?? 'text/plain' }).end(await readFile(join(WEB, path)));
+    const data = await readFile(join(WEB, path)); // read first: a missing file must still be able to answer 404
+    res.writeHead(200, { 'content-type': MIME[extname(path)] ?? 'text/plain' }).end(data);
   } catch {
     res.writeHead(404).end('nope');
   }
