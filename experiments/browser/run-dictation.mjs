@@ -307,6 +307,29 @@ await wait(300);
 if (sends.at(-1).content !== `🎤 ${said.trim()}`) await fail(`a dictated box went as "${sends.at(-1).content}"`);
 ok('a typed message goes unmarked, one dictated into the box goes with 🎤');
 
+// 15. opening a chat leaves the cursor outside the box, so double space works at once
+await page.reload({ waitUntil: 'networkidle2' });
+await openChat();
+if (await q(`document.activeElement === document.getElementById('input')`)) await fail('opening the chat put the cursor in the box');
+ok('opening a chat does not put the cursor in the box');
+
+// 16. double Enter outside text fields sends the dictated draft; one Enter does nothing
+await page.waitForFunction(`!document.getElementById('mic-btn').disabled`, { timeout: 3000 });
+await dictateOutside();
+const sentBefore = sends.length;
+const block = await pieces();
+await q(`document.activeElement?.blur()`);
+await page.keyboard.press('Enter');
+await wait(600);
+if (sends.length !== sentBefore) await fail('a single Enter sent the draft');
+await page.keyboard.press('Enter');
+await wait(100);
+await page.keyboard.press('Enter');
+await wait(300);
+if (sends.length !== sentBefore + 1 || sends.at(-1).content !== `🎤 ${block[0]}`) await fail(`double Enter sent ${JSON.stringify(sends.slice(sentBefore).map((s) => s.content))}`);
+if (await blocks()) await fail('the block stayed after double Enter');
+ok('double Enter outside the box sends the dictated draft; a single one does not');
+
 if (problems.length) await fail('errors on the page');
 console.log('all dictation checks passed');
 await browser.close();

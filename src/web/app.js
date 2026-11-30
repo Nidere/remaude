@@ -926,7 +926,9 @@ function selectChat(chatId) {
   updateTabState();
   syncHeaderSelects(cur);
   closeSidebar();
-  if (hasKeyboard) $('input').focus();
+  // the box is not focused on opening a chat: with the cursor outside it, double
+  // space starts dictation and double Enter sends the dictated draft right away
+  if (document.activeElement === $('input')) $('input').blur();
   scrollToBottomSettled();
 }
 
@@ -3266,6 +3268,7 @@ $('mic-cancel-btn').onclick = cancelDictation;
 // the composer's own Enter, so Enter during a recording never sends the message.
 const isTypingTarget = (t) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 let lastSpaceAt = 0;
+let lastEnterAt = 0;
 document.addEventListener(
   'keydown',
   (e) => {
@@ -3279,6 +3282,16 @@ document.addEventListener(
       e.preventDefault();
       e.stopPropagation();
       stopDictation();
+      lastEnterAt = 0; // the Enter that stopped a recording is not half of a double one
+      return;
+    }
+    // double Enter outside text fields sends the dictated draft, as its ➤ does
+    if (e.key === 'Enter' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(e.target) && draftBlockText()) {
+      e.preventDefault(); // and no click on whatever button has the focus
+      if (e.timeStamp - lastEnterAt < 400) {
+        lastEnterAt = 0;
+        sendDraftBlock();
+      } else lastEnterAt = e.timeStamp;
       return;
     }
     if (e.key !== ' ' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
