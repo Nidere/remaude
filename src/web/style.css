@@ -1467,14 +1467,8 @@ body.editing .project.drop-target { outline: 2px solid var(--accent); background
 #mic-btn.recording { background: var(--red); border-color: var(--red); font-size: 12px; font-variant-numeric: tabular-nums; }
 #mic-btn.busy { opacity: 0.6; cursor: progress; }
 
-/* the draft card: the composer's text shown at full width at the foot of the feed */
-#card-hint { display: none; }
-#composer.card-mode #input { display: none; }
-#composer.card-mode #card-hint {
-  display: block; flex: 1; min-width: 0; height: 38px;
-  background: transparent; border: 1px dashed var(--border); border-radius: 10px;
-  color: var(--dim); cursor: pointer; font-size: 13px;
-}
+/* draft cards: dictated pieces waiting at the foot of the feed, each with its own buttons */
+.draft-cards { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
 .draft-card {
   flex-shrink: 0;
   border: 1px dashed var(--accent);
@@ -1483,14 +1477,13 @@ body.editing .project.drop-target { outline: 2px solid var(--accent); background
   padding: 10px 12px;
   display: flex; flex-direction: column; gap: 8px;
 }
-.draft-head { font-size: 12px; color: var(--dim); }
 .draft-text { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.5; cursor: text; }
 .draft-edit {
   width: 100%; box-sizing: border-box; min-height: 120px; resize: none; overflow: hidden;
   background: var(--bg-3); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   padding: 8px; font: inherit; line-height: 1.5;
 }
-.draft-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.draft-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .draft-actions button {
   background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px;
   color: var(--text); padding: 6px 12px; cursor: pointer; font-size: 14px;

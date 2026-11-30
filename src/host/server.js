@@ -2229,9 +2229,13 @@ const handlers = {
       localId, // lets the sender skip the echo of the bubble it already drew
       ...(thread ? { chatThread: thread.id } : {}),
     };
-    // it has been said — the draft of it has served its purpose
+    // it has been said — the draft of it has served its purpose. The dictated cards
+    // have not: they are other pieces, still waiting, and keep the time they had
+    // (a fresh stamp from this clock could outrank the next save from a phone).
+    const waiting = draftFor(chat);
     for (const id of sessionIdsOf(chat)) delete drafts[id];
     delete drafts[chat.id];
+    if (waiting?.cards?.length) drafts[draftKeyOf(chat)] = { text: '', at: waiting.at, cards: waiting.cards };
     saveDrafts();
     pushHistory(chatId, userMsg);
     broadcast({ type: 'chat_message', chatId, msg: userMsg });
@@ -2319,11 +2323,15 @@ const handlers = {
   },
 
   /** What is being typed into this chat, kept where a browser cannot lose it. */
-  save_draft(ws, { chatId, text, at, card }) {
+  save_draft(ws, { chatId, text, at, cards }) {
     const chat = findChatSafe(chatId);
     if (!chat) return; // typing into a chat this host no longer knows — see history()
     const body = String(text ?? '');
-    if (body.length > DRAFT_MAX) throw new Error(`the draft is too long to keep (over ${DRAFT_MAX} characters)`);
+    // dictated pieces waiting in the feed as cards — part of the draft, kept and synced with it
+    const pieces = (Array.isArray(cards) ? cards : [])
+      .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+      .map((c) => ({ id: String(c.id ?? ''), text: c.text }));
+    if (body.length + pieces.reduce((n, c) => n + c.text.length, 0) > DRAFT_MAX) throw new Error(`the draft is too long to keep (over ${DRAFT_MAX} characters)`);
     const key = draftKeyOf(chat);
     // an older copy must never overwrite a newer one — two devices may be typing
     const known = draftFor(chat);
@@ -2331,8 +2339,7 @@ const handlers = {
     if (known && known.at > stamp) return;
     for (const id of sessionIdsOf(chat)) delete drafts[id]; // one draft per chat, under its current id
     delete drafts[chat.id];
-    // card: the draft is shown as a card in the feed (a dictated one), not in the box
-    if (body.trim()) drafts[key] = card ? { text: body, at: stamp, card: true } : { text: body, at: stamp };
+    if (body.trim() || pieces.length) drafts[key] = pieces.length ? { text: body, at: stamp, cards: pieces } : { text: body, at: stamp };
     saveDrafts();
     // the person's other devices should see it appear
     for (const c of clients)

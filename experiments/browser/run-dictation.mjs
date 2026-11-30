@@ -1,9 +1,11 @@
-// Dictation and the draft card. The app against a fake host and a fake relay
-// route: Chrome's fake microphone records, /api/transcribe answers with canned
-// phrases. Holds to: double space starts, Enter stops and the text lands in a card
-// (not in the box, and never sent), a series continues the same card, Esc throws a
-// recording away without a word reaching OpenAI, the card survives a reload and a
-// cleared cache (the host keeps it as a card), editing works, ➤ sends it.
+// Dictation and draft cards. The app against a fake host and a fake relay route:
+// Chrome's fake microphone records, /api/transcribe answers with canned phrases.
+// Holds to: double space starts, Enter stops; each recording made outside a text
+// field becomes a card of its own, never sent by itself; the box stays free for
+// typing; a recording begun with the cursor in the box lands in the box; Esc throws
+// a recording away without a word reaching OpenAI; cards survive a reload and a
+// cleared cache (the host keeps them); each card edits, moves to the box, sends and
+// deletes on its own.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname } from 'node:path';
@@ -15,7 +17,7 @@ const WEB = fileURLToPath(new URL('../../src/web/', import.meta.url));
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/json' };
 const CHAT = 'chat-1';
 const PORT = 7783;
-const PHRASES = ['Первая фраза про relay.', 'Вторая фраза.', 'Третья.'];
+const PHRASES = ['Первая фраза про relay.', 'Вторая фраза.', 'Третья.', 'Четвёртая.'];
 let transcribed = 0; // POSTs that reached the "relay"
 
 const server = createServer(async (req, res) => {
@@ -50,7 +52,7 @@ wss.on('connection', (ws) => {
       say({ type: 'history', chatId: CHAT, messages: [] });
       if (stored) say({ type: 'draft', chatId: CHAT, ...stored });
     }
-    if (m.type === 'save_draft') stored = m.text.trim() ? { text: m.text, at: m.at, card: Boolean(m.card) } : null;
+    if (m.type === 'save_draft') stored = m.text.trim() || m.cards?.length ? { text: m.text, at: m.at, cards: m.cards ?? [] } : null;
     if (m.type === 'send') {
       sends.push(m);
       say({
@@ -88,27 +90,29 @@ const openChat = async () => {
   await q(`document.querySelector('.chat-item').click()`);
   await wait(300);
 };
-const cardText = () => q(`document.querySelector('#feed .draft-card .draft-text')?.textContent ?? null`);
-const doubleSpace = async () => {
+const cards = () => q(`[...document.querySelectorAll('#feed .draft-card .draft-text')].map((d) => d.textContent)`);
+const box = () => q(`document.getElementById('input').value`);
+const cardButton = (i, cls) => q(`document.querySelectorAll('#feed .draft-card')[${i}].querySelector('${cls}').click()`);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const recording = () => page.waitForFunction(`document.getElementById('mic-btn').classList.contains('recording')`, { timeout: 3000 });
+// Enter stops; the recording is handed over only after its last chunk, a moment
+// later. Done means the relay was asked and its answer is in.
+const stopAndSettle = async () => {
+  const from = transcribed;
+  await page.keyboard.press('Enter');
+  for (let i = 0; i < 50 && transcribed === from; i++) await wait(100);
+  if (transcribed === from) await fail('the recording never reached the relay');
+  await page.waitForFunction(`!document.getElementById('mic-btn').classList.contains('busy')`, { timeout: 5000 });
+  await wait(150);
+};
+const dictateOutside = async () => {
   await q(`document.activeElement?.blur()`);
   await page.keyboard.press('Space');
   await wait(100);
   await page.keyboard.press('Space');
-};
-const recordSeries = async () => {
-  await doubleSpace();
-  await page.waitForFunction(`document.getElementById('mic-btn').classList.contains('recording')`, { timeout: 3000 }).catch(() => fail('double space did not start a recording'));
+  await recording().catch(() => fail('double space did not start a recording'));
   await wait(1500);
-  await page.keyboard.press('Enter');
-  await settled();
-};
-// the recording is handed over only after its last chunk, a moment after it stops:
-// done means the relay was asked and the answer is in
-const settled = async (from = transcribed) => {
-  for (let i = 0; i < 50 && transcribed === from; i++) await wait(100);
-  if (transcribed === from) await fail('the recording never reached the relay');
-  await page.waitForFunction(`!document.getElementById('mic-btn').classList.contains('busy')`, { timeout: 5000 });
-  await wait(100);
+  await stopAndSettle();
 };
 
 await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle2' });
@@ -118,27 +122,26 @@ await openChat();
 await page.waitForFunction(`!document.getElementById('mic-btn').disabled`, { timeout: 3000 }).catch(() => fail('the mic button stayed grey'));
 ok('the mic button is live when the relay offers dictation');
 
-// 2. double space → record → Enter: the text is in a card, the box is hidden, nothing sent
-await recordSeries();
-if ((await cardText()) !== PHRASES[0]) await fail(`the card says "${await cardText()}"`);
-if (!(await q(`document.getElementById('composer').classList.contains('card-mode')`))) await fail('the composer is not in card mode');
-if (await q(`getComputedStyle(document.getElementById('input')).display !== 'none'`)) await fail('the small box is still shown beside the card');
+// 2. double space → record → Enter: a card, the box untouched and still there, nothing sent
+await dictateOutside();
+if (!same(await cards(), [PHRASES[0]])) await fail(`cards: ${JSON.stringify(await cards())}`);
+if ((await box()) !== '') await fail('the words went into the box');
+if (await q(`getComputedStyle(document.getElementById('input')).display === 'none'`)) await fail('the box is hidden while a card is up');
 if (sends.length) await fail('dictation sent a message by itself');
-ok('double space, Enter: the words land in a draft card, unsent');
+ok('double space, Enter: the words land in a card of their own, unsent');
 
-await wait(1200);
-if (!stored?.card || stored.text !== PHRASES[0]) await fail(`the host was not told it is a card: ${JSON.stringify(stored)}`);
-ok('the host keeps the draft, marked as a card');
-
-// 3. the next recording continues the same card
-await recordSeries();
-if ((await cardText()) !== `${PHRASES[0]} ${PHRASES[1]}`) await fail(`the series did not continue: "${await cardText()}"`);
-ok('a second recording continues the card');
+// 3. the next recording is a card of its own
+await dictateOutside();
+if (!same(await cards(), [PHRASES[0], PHRASES[1]])) await fail(`the second recording did not make its own card: ${JSON.stringify(await cards())}`);
+ok('a second recording is a second card');
 
 // 4. Esc throws a recording away — nothing reaches the relay
 const before = transcribed;
-await doubleSpace();
-await page.waitForFunction(`document.getElementById('mic-btn').classList.contains('recording')`, { timeout: 3000 });
+await q(`document.activeElement?.blur()`);
+await page.keyboard.press('Space');
+await wait(100);
+await page.keyboard.press('Space');
+await recording();
 if (await q(`document.getElementById('mic-cancel-btn').hidden`)) await fail('no ✕ while recording');
 await wait(1200);
 await page.keyboard.press('Escape');
@@ -146,54 +149,82 @@ await wait(800);
 if (transcribed !== before) await fail('a cancelled recording was sent to be transcribed');
 if (await q(`document.getElementById('mic-btn').classList.contains('recording')`)) await fail('still recording after Esc');
 if (!(await q(`document.getElementById('mic-cancel-btn').hidden`))) await fail('✕ still shown after cancelling');
-ok('Esc cancels: nothing is transcribed, the card is untouched');
+if ((await cards()).length !== 2) await fail('cancelling touched the cards');
+ok('Esc cancels: nothing is transcribed, the cards are untouched');
 
-// 5. a reload, and then a cleared cache, both bring the card back
+// 5. the box is free for typing while cards wait, and both are kept
+await page.focus('#input');
+await page.keyboard.type('привет');
+await wait(1300); // the debounce
+if ((await box()) !== 'привет') await fail(`typing with cards up gave "${await box()}"`);
+if (stored?.text !== 'привет' || stored?.cards?.length !== 2) await fail(`the host keeps ${JSON.stringify(stored)}`);
+ok('typing works with cards up, and the host keeps both');
+
+// 6. a reload, and then a cleared cache, both bring the cards and the box back
 await page.reload({ waitUntil: 'networkidle2' });
 await openChat();
-if ((await cardText()) !== `${PHRASES[0]} ${PHRASES[1]}`) await fail(`a reload lost the card: "${await cardText()}"`);
+if (!same(await cards(), [PHRASES[0], PHRASES[1]]) || (await box()) !== 'привет') await fail(`a reload gave ${JSON.stringify(await cards())} / "${await box()}"`);
 await q(`localStorage.clear()`);
 await page.reload({ waitUntil: 'networkidle2' });
 await openChat();
 await wait(300);
-if ((await cardText()) !== `${PHRASES[0]} ${PHRASES[1]}`) await fail(`the host's copy did not come back as a card: "${await cardText()}"`);
-ok('the card survives a reload and a cleared cache');
+if (!same(await cards(), [PHRASES[0], PHRASES[1]]) || (await box()) !== 'привет') await fail(`from the host alone: ${JSON.stringify(await cards())} / "${await box()}"`);
+ok('cards survive a reload and a cleared cache');
 
-// 6. editing in place
-await q(`document.querySelector('.draft-editbtn').click()`);
-if (await q(`document.querySelector('.draft-edit').hidden`)) await fail('✎ did not open the editor');
-await page.focus('.draft-edit');
+// 7. a recording begun with the cursor in the box lands in the box, at the cursor;
+//    Enter there stops the recording and does not send the message
+await page.waitForFunction(`!document.getElementById('mic-btn').disabled`, { timeout: 3000 });
+await page.focus('#input');
+await page.keyboard.press('End');
+await page.click('#mic-btn');
+await recording().catch(() => fail('the button did not start a recording'));
+if (!(await q(`document.activeElement === document.getElementById('input')`))) await fail('pressing 🎤 took the cursor out of the box');
+await wait(1500);
+await stopAndSettle();
+if ((await box()) !== `привет ${PHRASES[2]}`) await fail(`the box says "${await box()}"`);
+if ((await cards()).length !== 2) await fail('a recording into the box made a card');
+if (sends.length) await fail('Enter during a recording sent the message');
+ok('with the cursor in the box, the words go there; Enter only stops');
+
+// 8. editing a card in place, and a recording into it lands at its cursor
+await cardButton(0, '.draft-editbtn');
+if (await q(`document.querySelector('#feed .draft-card .draft-edit').hidden`)) await fail('✎ did not open the editor');
+await page.focus('#feed .draft-card .draft-edit');
 await page.keyboard.press('End');
 await page.keyboard.type(' Дописал руками.');
-// a space inside the editor is a space, not a recording
 if (await q(`document.getElementById('mic-btn').classList.contains('recording')`)) await fail('typing spaces in the card started a recording');
-await q(`document.querySelector('.draft-done').click()`);
-const edited = `${PHRASES[0]} ${PHRASES[1]} Дописал руками.`;
-if ((await cardText()) !== edited) await fail(`the edit did not stick: "${await cardText()}"`);
-if ((await q(`document.getElementById('input').value`)) !== edited) await fail('the edit did not reach the composer text');
-ok('✎ edits the card in place');
+await page.click('#mic-btn');
+await recording();
+await wait(1500);
+await stopAndSettle();
+await cardButton(0, '.draft-done');
+const edited = `${PHRASES[0]} Дописал руками. ${PHRASES[3]}`;
+if (!same(await cards(), [edited, PHRASES[1]])) await fail(`after editing: ${JSON.stringify(await cards())}`);
+ok('✎ edits a card in place, and dictation goes to its cursor');
 
-// 7. ➤ in the card sends it, and the card is gone
-await q(`document.querySelector('.draft-send').click()`);
+// 9. ⤓ moves a card into the box, after what is there
+await cardButton(1, '.draft-tobox');
+if ((await box()) !== `привет ${PHRASES[2]}\n\n${PHRASES[1]}`) await fail(`⤓ gave the box "${await box()}"`);
+if (!same(await cards(), [edited])) await fail(`⤓ left the cards ${JSON.stringify(await cards())}`);
+ok('⤓ moves a card into the box');
+
+// 10. ➤ on a card sends that card alone; the box stays as it was
+await cardButton(0, '.draft-send');
 await wait(300);
 if (sends.length !== 1 || sends[0].content !== edited) await fail(`the send carried ${JSON.stringify(sends.map((s) => s.content))}`);
-if (await cardText()) await fail('the card stayed after sending');
-if (await q(`document.getElementById('composer').classList.contains('card-mode')`)) await fail('the composer stayed in card mode');
-ok('➤ sends the card and the composer is back');
+if ((await cards()).length) await fail('the card stayed after sending');
+if ((await box()) !== `привет ${PHRASES[2]}\n\n${PHRASES[1]}`) await fail('sending a card touched the box');
+ok('➤ on a card sends that card alone');
 
-// 8. typing in the box as before never makes a card; Enter while recording does not send it
-await page.focus('#input');
-await page.keyboard.type('обычное сообщение');
-if (await cardText()) await fail('typing made a card');
-await q(`document.getElementById('mic-btn').click()`);
-await page.waitForFunction(`document.getElementById('mic-btn').classList.contains('recording')`, { timeout: 3000 });
-await wait(1500);
-await page.focus('#input');
-await page.keyboard.press('Enter');
-await settled();
-if (sends.length !== 1) await fail('Enter during a recording sent the message');
-if ((await cardText()) !== `обычное сообщение ${PHRASES[2]}`) await fail(`typed text and dictation did not meet in the card: "${await cardText()}"`);
-ok('typing stays in the box; Enter during a recording only stops it');
+// 11. ✕ deletes a card, and the box keeps its full height throughout
+await dictateOutside();
+if ((await cards()).length !== 1) await fail('no card to delete');
+await cardButton(0, '.draft-del');
+await wait(200);
+if ((await cards()).length) await fail('✕ did not delete the card');
+const boxHeight = await q(`document.getElementById('input').getBoundingClientRect().height`);
+if (boxHeight < 30) await fail(`the box is ${boxHeight}px tall`);
+ok('✕ deletes a card; the box is whole');
 
 if (problems.length) await fail('errors on the page');
 console.log('all dictation checks passed');

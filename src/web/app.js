@@ -54,13 +54,14 @@ function draftKey(chatId) {
  * the host because this copy dies with a cleared cache, an evicted tab or a
  * session id that changed under it.
  */
-// `card` defaults to the view the chat's draft is in now: a save that does not
-// mention it (a keystroke, the tab going to the background) must not undo it
-function saveDraft(chatId, text, card = Boolean(chats.get(chatId)?.card)) {
+// The chat's dictated cards travel with the box's text, so every save carries them —
+// a keystroke or the tab going to the background must not drop them.
+function saveDraft(chatId, text) {
   if (!chatId) return null;
   const drafts = loadDrafts();
   const at = Date.now();
-  if (text.trim()) drafts[draftKey(chatId)] = card ? { text, at, card: true } : { text, at };
+  const cards = chats.get(chatId)?.cards ?? [];
+  if (text.trim() || cards.length) drafts[draftKey(chatId)] = cards.length ? { text, at, cards } : { text, at };
   else delete drafts[draftKey(chatId)];
   try {
     localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
@@ -87,9 +88,10 @@ function bestDraft(chatId) {
 
 let draftTimer = null;
 
-function pushDraft(chatId, text, { now = false, card = Boolean(chats.get(chatId)?.card) } = {}) {
+function pushDraft(chatId, text, { now = false } = {}) {
   clearTimeout(draftTimer);
-  const send = () => sendTo(chatHostId(chatId), { type: 'save_draft', chatId, text, at: Date.now(), card });
+  const send = () =>
+    sendTo(chatHostId(chatId), { type: 'save_draft', chatId, text, at: Date.now(), cards: chats.get(chatId)?.cards ?? [] });
   if (now) send();
   else draftTimer = setTimeout(send, 1000); // a keystroke is not worth a round trip
 }
@@ -423,24 +425,25 @@ const handlers = {
   },
 
   /** The host's copy of what is being typed — from a restart, or another device. */
-  draft({ chatId, text, at, card }) {
+  draft({ chatId, text, at, cards }) {
     const chat = getChat(chatId);
-    chat.remoteDraft = { text, at, card: Boolean(card) };
+    cards = Array.isArray(cards) ? cards : [];
+    chat.remoteDraft = { text, at, cards };
     if (chatId !== activeChatId) {
-      if (!chat.draftText) chat.card = undefined; // decided again from the best copy when the chat opens
+      chat.cards = undefined; // decided again from the newer copy when the chat opens
       return;
     }
     // never overwrite something newer that is being typed right now
     if ((chat.draftAt ?? localDraft(chatId)?.at ?? 0) >= at) return;
-    if (cardEditing) return; // the person is in the middle of editing it here
-    chat.card = Boolean(card);
+    if (editingCardId) return; // the person is in the middle of editing a card here
+    chat.cards = cards;
     if ($('input').value !== text) {
       $('input').value = text;
       autoGrowInput($('input'));
     }
     chat.draftAt = at;
-    saveDraft(chatId, text, chat.card);
-    renderDraftCard();
+    saveDraft(chatId, text);
+    renderDraftCards();
   },
 
   chat_threads(msg) {
@@ -878,8 +881,8 @@ function selectChat(chatId) {
   // clearing the box clears both copies anyway, so falling back is safe
   const best = bestDraft(chatId);
   $('input').value = chat.draftText || best?.text || '';
-  chat.card ??= Boolean(best?.card);
-  cardEditing = false;
+  chat.cards ??= best?.cards ?? [];
+  editingCardId = null;
   // resize the box directly: firing a synthetic input event here made opening a
   // chat look like typing, which saved an empty draft over the real one
   autoGrowInput($('input'));
@@ -888,7 +891,7 @@ function selectChat(chatId) {
   renderAttachments();
   feedHost.innerHTML = '';
   feedHost.append(chat.feedEl);
-  setCardEditing(false); // also draws the card, if this chat's draft is one
+  renderDraftCards();
   requestHistory(chatId);
   $('chat-title').textContent = `${shortPath(chat.projectPath)} · ${chat.title ?? chatId.slice(0, 8)}`;
   if (chat.mode) setModeSelect(chat.mode);
@@ -2560,11 +2563,9 @@ function sendMessage() {
     // the text is not forgotten until the host confirms it arrived: a socket
     // that dies between here and there would otherwise take it with it
     chat.pendingSend = { localId, text };
-    chat.card = false;
     saveDraft(activeChatId, '');
     pushDraft(activeChatId, '', { now: true });
   }
-  renderDraftCard();
 }
 
 /** A message we never saw come back goes into the composer rather than nowhere. */
@@ -2855,10 +2856,10 @@ function sendAsImage(i) {
 }
 
 // ---------- dictation: record here, the relay turns it into text via OpenAI ----------
-// Dictated text goes into the draft card at the foot of the feed, not into the small
-// box: dictation is for long texts, and long texts are read and fixed better at full
-// width. Nothing is sent by itself — the person reads it first.
-const mic = { recorder: null, chunks: [], startedAt: 0, timer: null, busy: false, starting: false, cancelled: false, abort: null };
+// Where the words go is decided by where the cursor was when the recording began:
+// in the box — into the box, at the cursor; in a card being edited — into that card;
+// anywhere else — a new card of its own. Nothing is ever sent by itself.
+const mic = { recorder: null, startedAt: 0, timer: null, busy: false, starting: false, cancel: null, abort: null, target: null };
 const MIC_MAX_MS = 10 * 60e3; // a forgotten recording should not run until the 25 MB cap
 const MIC_TITLE = 'Dictate: press (or double space) to start, press again (or Enter) to stop, Esc to cancel';
 
@@ -2889,129 +2890,191 @@ function micReport(text) {
   else alert(text);
 }
 
-// ---------- the draft card ----------
-// Not a second draft: it is the composer's own text shown large. The box stays the
-// one source of truth (hidden while the card is up), so saving, sending and the
-// recovery of a lost send all keep working on it unchanged. chat.card says which
-// of the two views the draft is in, and travels with the draft to other devices.
-const draftCard = el('div', 'draft-card');
-draftCard.innerHTML = `
-  <div class="draft-head">Draft · not sent yet</div>
-  <div class="draft-text"></div>
-  <textarea class="draft-edit" hidden></textarea>
-  <div class="draft-actions">
-    <button class="draft-del" title="Delete the draft">✕</button>
-    <button class="draft-editbtn">✎ Edit</button>
-    <button class="draft-done" hidden>Done</button>
-    <button class="draft-send">➤ Send</button>
-  </div>`;
-const cardPart = (cls) => draftCard.querySelector(cls);
-let cardEditing = false;
+// ---------- draft cards ----------
+// Dictated pieces waiting at the foot of the feed, each with its own buttons. They
+// are part of the chat's draft (chat.cards, saved and synced with the box's text),
+// and independent of the box: it stays free for typing the whole time.
+const cardsBox = el('div', 'draft-cards');
+const cardEls = new Map(); // card id -> its element
+let editingCardId = null;
 
-function persistComposer() {
-  if (secretMode || !activeChatId) return;
+const activeCards = () => (activeChatId ? (getChat(activeChatId).cards ??= []) : []);
+const cardById = (id) => activeCards().find((c) => c.id === id);
+
+function persistDraft({ now = false } = {}) {
+  if (!activeChatId) return;
   const chat = getChat(activeChatId);
-  const text = $('input').value;
-  chat.draftAt = saveDraft(activeChatId, text, chat.card);
-  pushDraft(activeChatId, text, { card: Boolean(chat.card) });
+  const text = secretMode ? '' : $('input').value; // a secret is never kept
+  chat.draftAt = saveDraft(activeChatId, text);
+  pushDraft(activeChatId, text, { now });
 }
 
-function setCardEditing(on) {
-  cardEditing = on;
-  const ta = cardPart('.draft-edit');
-  ta.hidden = !on;
-  cardPart('.draft-text').hidden = on;
-  cardPart('.draft-editbtn').hidden = on;
-  cardPart('.draft-done').hidden = !on;
-  renderDraftCard();
-  if (on) {
-    ta.value = $('input').value;
-    growCardEditor();
+function removeCard(id) {
+  const chat = getChat(activeChatId);
+  chat.cards = (chat.cards ?? []).filter((c) => c.id !== id);
+  if (editingCardId === id) editingCardId = null;
+  persistDraft({ now: true });
+  renderDraftCards();
+}
+
+function makeCardEl(id) {
+  const node = el('div', 'draft-card');
+  node.dataset.id = id;
+  node.innerHTML = `
+    <div class="draft-text" title="Double-click to edit"></div>
+    <textarea class="draft-edit" hidden></textarea>
+    <div class="draft-actions">
+      <button class="draft-del" title="Delete this piece">✕</button>
+      <button class="draft-tobox" title="Move the text into the message box, to join it with others or add files">⤓ To box</button>
+      <button class="draft-editbtn">✎ Edit</button>
+      <button class="draft-done" hidden>Done</button>
+      <button class="draft-send">➤ Send</button>
+    </div>`;
+  const part = (cls) => node.querySelector(cls);
+  const startEditing = () => {
+    editingCardId = id;
+    renderDraftCards();
+    const ta = part('.draft-edit');
+    ta.value = cardById(id)?.text ?? '';
+    growCardEditor(ta);
     ta.focus();
-  }
+  };
+  part('.draft-editbtn').onclick = startEditing;
+  part('.draft-text').ondblclick = startEditing;
+  part('.draft-done').onclick = () => {
+    editingCardId = null;
+    if (!cardById(id)?.text.trim()) return removeCard(id); // emptied in editing: nothing left to keep
+    renderDraftCards();
+  };
+  part('.draft-edit').addEventListener('input', function () {
+    const card = cardById(id);
+    if (!card) return;
+    card.text = this.value;
+    growCardEditor(this);
+    persistDraft();
+  });
+  part('.draft-del').onclick = () => {
+    const card = cardById(id);
+    if (card && card.text.length > 300 && !confirm('Delete this piece of the draft?')) return;
+    removeCard(id);
+  };
+  part('.draft-tobox').onclick = () => {
+    const card = cardById(id);
+    if (!card) return;
+    const box = $('input');
+    box.value = box.value.trim() ? `${box.value.replace(/\s+$/, '')}\n\n${card.text.trim()}` : card.text.trim();
+    autoGrowInput(box);
+    removeCard(id); // persists the box together with the cards
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  };
+  part('.draft-send').onclick = () => sendCard(id);
+  return node;
 }
 
-function growCardEditor() {
-  const ta = cardPart('.draft-edit');
+function growCardEditor(ta) {
   ta.style.height = 'auto';
   ta.style.height = ta.scrollHeight + 'px';
 }
 
-function renderDraftCard() {
-  const chat = activeChatId ? chats.get(activeChatId) : null;
-  const text = $('input').value;
-  if (chat?.card && !text.trim() && !cardEditing) chat.card = false; // an emptied card is gone
-  const on = Boolean(chat?.card && !secretMode);
-  $('composer').classList.toggle('card-mode', on);
-  if (!on) {
-    if (cardEditing) setCardEditing(false);
-    draftCard.remove();
+function renderDraftCards() {
+  const cards = activeCards();
+  for (const [id, node] of cardEls)
+    if (!cards.some((c) => c.id === id)) {
+      node.remove();
+      cardEls.delete(id);
+    }
+  if (!cards.length) {
+    editingCardId = null;
+    cardsBox.remove();
     return;
   }
-  if (feedHost.lastChild !== draftCard) feedHost.append(draftCard);
-  if (!cardEditing) cardPart('.draft-text').textContent = text;
+  cards.forEach((c, i) => {
+    let node = cardEls.get(c.id);
+    if (!node) cardEls.set(c.id, (node = makeCardEl(c.id)));
+    // move only what is out of place: moving a node takes the focus out of its editor
+    if (cardsBox.children[i] !== node) cardsBox.insertBefore(node, cardsBox.children[i] ?? null);
+    const editing = c.id === editingCardId;
+    node.querySelector('.draft-text').hidden = editing;
+    node.querySelector('.draft-edit').hidden = !editing;
+    node.querySelector('.draft-editbtn').hidden = editing;
+    node.querySelector('.draft-done').hidden = !editing;
+    if (!editing) node.querySelector('.draft-text').textContent = c.text;
+  });
+  if (feedHost.lastChild !== cardsBox) feedHost.append(cardsBox);
 }
 
-cardPart('.draft-edit').addEventListener('input', function () {
-  $('input').value = this.value;
-  growCardEditor();
-  persistComposer();
-});
-cardPart('.draft-editbtn').onclick = () => setCardEditing(true);
-cardPart('.draft-done').onclick = () => setCardEditing(false);
-cardPart('.draft-text').ondblclick = () => setCardEditing(true);
-cardPart('.draft-del').onclick = () => {
-  if (!confirm('Delete this draft?')) return;
-  $('input').value = '';
-  autoGrowInput($('input'));
-  cardEditing = false;
-  if (activeChatId) getChat(activeChatId).card = false;
-  persistComposer();
-  setCardEditing(false);
-};
-cardPart('.draft-send').onclick = () => {
-  if (cardEditing) setCardEditing(false);
-  sendMessage();
-};
-$('card-hint').onclick = () => draftCard.scrollIntoView({ behavior: 'smooth', block: 'end' });
+/** One card goes out as a message of its own; the box and the other cards stay as they are. */
+function sendCard(id) {
+  const card = cardById(id);
+  const text = card?.text.trim();
+  if (!text) return;
+  if (!liveChats.has(activeChatId)) {
+    appendTo(activeChatId, el('div', 'error-banner', 'not connected to this chat yet — the draft was not sent'));
+    return;
+  }
+  stickToBottom();
+  const localId = crypto.randomUUID();
+  renderSdkMessage(activeChatId, {
+    type: 'user',
+    parent_tool_use_id: null,
+    message: { role: 'user', content: text },
+    timestamp: new Date().toISOString(),
+    localId,
+  });
+  // the host hears the draft without this card before it hears the message
+  removeCard(id);
+  sendTo(chatHostId(activeChatId), { type: 'send', chatId: activeChatId, content: text, localId });
+  const chat = getChat(activeChatId);
+  chat.pendingSend ??= { localId, text }; // a send the socket swallowed comes back into the box
+}
 
-/** `text` goes into `area` at its cursor, with a space either side where words would touch. */
-function insertAtCursor(area, text) {
-  const start = area.selectionStart ?? area.value.length;
-  const before = area.value.slice(0, start);
-  const after = area.value.slice(area.selectionEnd ?? start);
+// ---------- recording ----------
+
+/** Where the words of a recording that starts now should go. */
+function dictationTarget() {
+  const a = document.activeElement;
+  if (a === $('input') || !activeChatId) return { kind: 'box', start: $('input').selectionStart, end: $('input').selectionEnd };
+  if (a?.classList?.contains('draft-edit')) return { kind: 'card', id: a.closest('.draft-card').dataset.id, start: a.selectionStart, end: a.selectionEnd };
+  return { kind: 'new' };
+}
+
+/** `text` put into `value` between start and end, with a space where words would touch. */
+function spliceWords(value, start, end, text) {
+  start = Math.min(start ?? value.length, value.length);
+  end = Math.min(Math.max(end ?? start, start), value.length);
+  const before = value.slice(0, start);
+  const after = value.slice(end);
   const piece = (before && !/\s$/.test(before) ? ' ' : '') + text + (after && !/^\s/.test(after) ? ' ' : '');
-  area.value = before + piece + after;
-  const caret = (before + piece).length;
-  area.setSelectionRange(caret, caret);
+  return { value: before + piece + after, caret: (before + piece).length };
 }
 
-function insertDictated(text) {
+function insertDictated(text, target) {
   text = text.trim();
   if (!text) return;
-  const box = $('input');
-  // a secret is typed blind on purpose: it stays in the box and is never kept
-  if (secretMode || !activeChatId) {
-    insertAtCursor(box, text);
+  if (target.kind === 'box') {
+    const box = $('input');
+    const r = spliceWords(box.value, target.start, target.end, text);
+    box.value = r.value;
     autoGrowInput(box);
+    if (document.activeElement === box) box.setSelectionRange(r.caret, r.caret);
+    persistDraft();
     return;
   }
-  if (cardEditing) {
-    // the person is inside the card: the words go where their cursor is
-    const ta = cardPart('.draft-edit');
-    insertAtCursor(ta, text);
-    box.value = ta.value;
-    growCardEditor();
-  } else {
-    // a series of recordings reads as one text: each one continues the last
-    const before = box.value;
-    box.value = !before.trim() ? text : before + (/\s$/.test(before) ? '' : ' ') + text;
-  }
-  autoGrowInput(box);
-  getChat(activeChatId).card = true;
-  persistComposer();
-  renderDraftCard();
-  stickToBottom();
+  const card = target.kind === 'card' ? cardById(target.id) : null;
+  if (card) {
+    const r = spliceWords(card.text, target.start, target.end, text);
+    card.text = r.value;
+    const ta = cardEls.get(card.id)?.querySelector('.draft-edit');
+    if (ta && editingCardId === card.id) {
+      ta.value = card.text;
+      growCardEditor(ta);
+      if (document.activeElement === ta) ta.setSelectionRange(r.caret, r.caret);
+    }
+  } else activeCards().push({ id: crypto.randomUUID(), text }); // the card it was meant for is gone: a new one
+  persistDraft();
+  renderDraftCards();
+  if (!card) stickToBottom();
 }
 
 function micTick() {
@@ -3024,7 +3087,7 @@ function showMicCancel(on) {
   $('mic-cancel-btn').hidden = !on;
 }
 
-async function startDictation() {
+async function startDictation(target = dictationTarget()) {
   if (mic.recorder || mic.busy || mic.starting || $('mic-btn').disabled) return;
   mic.starting = true;
   let stream;
@@ -3045,8 +3108,8 @@ async function startDictation() {
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   rec.onstop = () => {
     stream.getTracks().forEach((t) => t.stop());
-    if (cancelled) return; // thrown away: nothing goes to OpenAI
-    sendDictation(new Blob(chunks, { type: rec.mimeType || type || 'audio/webm' }));
+    if (cancelled) return showMicCancel(false); // thrown away: nothing goes to OpenAI
+    sendDictation(new Blob(chunks, { type: rec.mimeType || type || 'audio/webm' }), target);
   };
   rec.start(1000);
   mic.startedAt = Date.now();
@@ -3075,7 +3138,7 @@ function cancelDictation() {
   showMicCancel(false);
 }
 
-async function sendDictation(blob) {
+async function sendDictation(blob, target) {
   if (blob.size < 1000) return showMicCancel(false); // a tap, not speech
   mic.busy = true;
   mic.abort = new AbortController();
@@ -3092,7 +3155,7 @@ async function sendDictation(blob) {
     });
     const out = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(out.error ?? `relay answered ${r.status}`);
-    insertDictated(out.text ?? '');
+    insertDictated(out.text ?? '', target);
   } catch (e) {
     if (e.name !== 'AbortError') micReport(`dictation failed: ${e.message}`);
   } finally {
@@ -3105,10 +3168,18 @@ async function sendDictation(blob) {
   }
 }
 
+// The target is taken on press, before the press itself moves the focus to the button
+// (and on a desktop the focus is kept where it was, so the cursor stays in place).
+$('mic-btn').addEventListener('pointerdown', () => {
+  if (!mic.recorder && !mic.busy) mic.target = dictationTarget();
+});
+$('mic-btn').addEventListener('mousedown', (e) => e.preventDefault());
+$('mic-cancel-btn').addEventListener('mousedown', (e) => e.preventDefault());
 $('mic-btn').onclick = () => {
   if (mic.busy) return;
-  if (mic.recorder) stopDictation();
-  else startDictation();
+  if (mic.recorder) return stopDictation();
+  startDictation(mic.target ?? dictationTarget());
+  mic.target = null;
 };
 $('mic-cancel-btn').onclick = cancelDictation;
 
@@ -3138,7 +3209,7 @@ document.addEventListener(
     e.preventDefault(); // no page scroll, and no click on whatever button has the focus
     if (e.timeStamp - lastSpaceAt < 400) {
       lastSpaceAt = 0;
-      startDictation();
+      startDictation({ kind: 'new' });
     } else lastSpaceAt = e.timeStamp;
   },
   true
