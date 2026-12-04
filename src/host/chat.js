@@ -210,6 +210,7 @@ export class Chat extends EventEmitter {
   #extraPrompt; // () => string — the host and project levels, read afresh on every start
   #env; // () => object — which Claude account this session runs as, likewise
   #owedReply = new OwedReply(); // a message written mid-turn waits for an answer in words
+  #restartPending = false; // asked to start afresh while busy: sleep once the turn is over
 
   /** Local id; after system:init it is complemented by sessionId (which is what we resume with). */
   id = randomUUID();
@@ -334,9 +335,23 @@ export class Chat extends EventEmitter {
     this.#query = null;
     this.#session = null;
     this.#wake?.(); // the input ends, stdin closes, the process leaves
+    this.#restartPending = false;
     this.#setStatus('sleeping');
     Promise.resolve(q.return?.()).catch(() => {});
     return true;
+  }
+
+  /**
+   * Start the session afresh — new prompt, settings and account — keeping the
+   * conversation. An idle chat goes to sleep now and resumes with its next
+   * message; a busy one is not cut off, it does the same once its turn ends.
+   * @returns 'now' | 'later' | null (asleep or closed already: nothing to do)
+   */
+  restart() {
+    if (this.sleep()) return 'now';
+    if (this.#closed || !this.#query) return null;
+    this.#restartPending = true;
+    return 'later';
   }
 
   async #pump(q) {
@@ -489,5 +504,9 @@ export class Chat extends EventEmitter {
     if (this.status === status) return;
     this.status = status;
     this.emit('status', status);
+    // 'idle' arrives with the result, and a message written mid-turn may already
+    // be on its way into the next one — so wait a moment, and only sleep if the
+    // chat is still quiet then (sleep() refuses anything that is not idle)
+    if (status === 'idle' && this.#restartPending) setTimeout(() => this.sleep(), 3000);
   }
 }

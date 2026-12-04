@@ -784,6 +784,15 @@ const handlers = {
     sendTo(settingsTarget(), { type: 'claude_login_start', profile });
   },
 
+  /** Said in the project's settings panel, which is where the button was pressed. */
+  project_chats_restarted({ now, later }) {
+    if ($('prompt-panel').hidden) return;
+    const parts = [];
+    if (now) parts.push(`${now} restarted — each starts afresh with its next message`);
+    if (later) parts.push(`${later} busy, will restart when the current turn ends`);
+    $('prompt-note').textContent = parts.join('; ') || 'Nothing was running: every chat already starts afresh.';
+  },
+
   /** Off the list; show the default account's block again. */
   profile_deleted() {
     sendTo(settingsTarget(), { type: 'get_settings' });
@@ -3528,6 +3537,8 @@ function openPrompt(scope, title, hint, text, hostState) {
   // the account is a property of a project, not of the machine
   // and so is how long its chats may sit idle before they close
   $('prompt-autoclose-row').hidden = !scope.projectPath;
+  $('prompt-restart').hidden = !scope.projectPath;
+  $('prompt-note').textContent = PROMPT_NOTE;
   $('prompt-autoclose').value = scope.autoCloseHours ?? '';
   const row = $('prompt-profile-row');
   row.hidden = !scope.projectPath;
@@ -3552,6 +3563,13 @@ function openPrompt(scope, title, hint, text, hostState) {
   $('prompt-panel').hidden = false;
   $('prompt-text').focus();
 }
+
+const PROMPT_NOTE = $('prompt-note').textContent;
+
+$('prompt-restart').onclick = () => {
+  if (!promptScope?.projectPath) return;
+  sendTo(promptScope.hostId, { type: 'restart_project_chats', path: promptScope.projectPath });
+};
 
 function closePrompt() {
   $('prompt-panel').hidden = true;

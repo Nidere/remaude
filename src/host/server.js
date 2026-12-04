@@ -3225,6 +3225,25 @@ const handlers = {
   },
 
   /** Hours of quiet after which a project's chats close by themselves; empty turns it off. */
+  /**
+   * Every chat of a project starts afresh with its next message, conversation kept —
+   * to pick up a changed prompt, setting or tool. A turn in flight is not cut off.
+   */
+  restart_project_chats(ws, { path }) {
+    const project = agent.findProject(resolve(String(path ?? '')));
+    if (!project) throw new Error('no such project');
+    let now = 0;
+    let later = 0;
+    for (const chat of project.chats.values()) {
+      const r = chat.restart();
+      if (r === 'now') now++;
+      else if (r === 'later') later++;
+    }
+    console.log(`restart chats of ${project.path}: ${now} now, ${later} after their turn`);
+    send(ws, { type: 'project_chats_restarted', path: project.path, now, later });
+    broadcast(stateSnapshot());
+  },
+
   set_project_autoclose(ws, { path, hours }) {
     const project = agent.findProject(resolve(path));
     if (!project) throw new Error('no such project');
