@@ -271,6 +271,22 @@ function send(obj) {
 
 // ---------- incoming ----------
 
+const downloads = new Map(); // downloadId -> {parts, got, strip}: files that come in pieces
+
+function base64ToBytes(base64) {
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+}
+
+/** A blob URL survives an installed PWA, where a huge data: navigation is a dead end. */
+function saveBlob(name, parts) {
+  const url = URL.createObjectURL(new Blob(parts));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 const handlers = {
   hosts({ hosts }) {
     // The host of the open chat has just come back through the relay: whatever
@@ -587,15 +603,27 @@ const handlers = {
       if (anchor) scrollToAnchor(anchor); // the link pointed at a section, not the top
       return;
     }
-    // not markdown: hand it to the browser as a download. A blob URL survives an
-    // installed PWA, where a huge data: navigation is a dead end.
-    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes]));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    // not markdown: hand it to the browser as a download
+    saveBlob(name, [base64ToBytes(base64)]);
+  },
+
+  /** A piece of a download too big for one message; the last one saves the file. */
+  artifact_part({ downloadId, name, seq, total, size, base64 }) {
+    let d = downloads.get(downloadId);
+    if (!d) {
+      const strip = document.createElement('div');
+      strip.className = 'cmt-error dl-progress';
+      document.body.append(strip);
+      d = { parts: new Array(total), got: 0, strip };
+      downloads.set(downloadId, d);
+    }
+    if (!d.parts[seq]) d.got++;
+    d.parts[seq] = base64ToBytes(base64);
+    d.strip.textContent = `${name}: ${Math.round((d.got / total) * 100)}% of ${(size / 1048576).toFixed(1)} MB`;
+    if (d.got < total) return;
+    downloads.delete(downloadId);
+    d.strip.remove();
+    saveBlob(name, d.parts);
   },
 
   doc_image({ from, projectPath, href, mediaType, data, _host }) {

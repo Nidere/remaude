@@ -2645,8 +2645,9 @@ const handlers = {
     const abs = resolve(path);
     if (!canReadDoc(ws, abs)) throw new Error('no access to this file');
     const buf = readFileSync(abs);
-    if (buf.length > 12 * 1024 * 1024) throw new Error('file too large to send');
     const text = asText && readableAsText(abs); // asking to show a zip still downloads it
+    if (!text && buf.length > DOWNLOAD_PART) return sendInParts(ws, abs, buf);
+    if (buf.length > 12 * 1024 * 1024) throw new Error('file too large to send');
     send(ws, {
       type: 'artifact',
       path: abs,
@@ -2777,8 +2778,9 @@ const handlers = {
   open_doc_link(ws, { from, href, projectPath }) {
     const { target, anchor } = resolveDocHref(ws, { from, href, projectPath });
     const buf = readFileSync(target);
-    if (buf.length > 12 * 1024 * 1024) throw new Error('file too large to send');
     const asText = readableAsText(target);
+    if (!asText && buf.length > DOWNLOAD_PART) return sendInParts(ws, target, buf);
+    if (buf.length > 12 * 1024 * 1024) throw new Error('file too large to send');
     send(ws, {
       type: 'artifact',
       path: target,
@@ -3523,6 +3525,25 @@ function findChat(chatId) {
 
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+}
+
+/**
+ * A download bigger than one message can carry: every hop (here, the relay,
+ * the browser) caps a message at 32 MB, so a 60 MB build goes in pieces that
+ * the page glues back together. Base64 grows a piece by a third, so 8 MB of
+ * file stays well under the cap.
+ */
+const DOWNLOAD_PART = 8 * 1024 * 1024;
+const DOWNLOAD_MAX = 1024 * 1024 * 1024;
+function sendInParts(ws, abs, buf) {
+  if (buf.length > DOWNLOAD_MAX) throw new Error('file too large to send');
+  const name = basename(abs);
+  const downloadId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const total = Math.ceil(buf.length / DOWNLOAD_PART);
+  for (let seq = 0; seq < total; seq++) {
+    const data = buf.subarray(seq * DOWNLOAD_PART, (seq + 1) * DOWNLOAD_PART).toString('base64');
+    send(ws, { type: 'artifact_part', downloadId, path: abs, name, seq, total, size: buf.length, base64: data });
+  }
 }
 
 // ---------- HTTP (static files) ----------

@@ -1946,6 +1946,10 @@ body > .cmt-error {
   border-radius: 8px;
   background: var(--bg-2);
 }
+body > .dl-progress {
+  color: var(--text);
+  border-color: var(--border);
+}
 
 /* the hidden attribute loses to any author display rule — restate it explicitly */
 #cmt-pop[hidden], #cmt-list[hidden], #cmt-add[hidden] { display: none; }
