@@ -279,12 +279,62 @@ function base64ToBytes(base64) {
 
 /** A blob URL survives an installed PWA, where a huge data: navigation is a dead end. */
 function saveBlob(name, parts) {
-  const url = URL.createObjectURL(new Blob(parts));
+  const url = URL.createObjectURL(parts instanceof Blob ? parts : new Blob(parts));
   const a = document.createElement('a');
   a.href = url;
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+// A picture named in a message, linked from a document or picked in the file
+// explorer opens in the lightbox instead of landing in Downloads — whatever the
+// browser can draw by itself. HEIC, TIFF and raw camera files it cannot (only
+// Safari can), so those still download.
+const IMAGE_MIME = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  svg: 'image/svg+xml', // drawn through <img>, so a script inside it never runs
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+};
+const imageMimeOf = (name) => IMAGE_MIME[String(name).split('.').pop().toLowerCase()] ?? null;
+
+// The same reply carries a picture to look at and a file asked for with ⤓ —
+// the host does not tell them apart, so the page remembers which paths it
+// asked to save. A stale ask (the request failed) expires instead of turning
+// the next look at that picture into a download.
+const wantDownload = new Map(); // path -> when it was asked
+function requestDownload(hostId, path) {
+  wantDownload.set(path, Date.now());
+  sendTo(hostId, { type: 'read_artifact', path, asText: false });
+}
+function takeDownloadAsk(path) {
+  const at = wantDownload.get(path);
+  wantDownload.delete(path);
+  return at != null && Date.now() - at < 5 * 60_000;
+}
+
+let lightboxFile = null; // {url, name}: the file picture on show, for its ⤓ and to let go of its blob
+function showFileImage(name, parts, type) {
+  if (lightboxFile) URL.revokeObjectURL(lightboxFile.url);
+  const url = URL.createObjectURL(new Blob(parts, { type }));
+  lightboxFile = { url, name };
+  lightboxWant = null;
+  resetZoom();
+  $('lightbox').querySelector('img').src = url;
+  $('lightbox').hidden = false;
+}
+
+/** A file that is not text arrived whole: show it if it is a picture, save it otherwise. */
+function receiveFile(path, name, parts) {
+  const type = imageMimeOf(name);
+  if (type && !takeDownloadAsk(path)) return showFileImage(name, parts, type);
+  saveBlob(name, parts);
 }
 
 const handlers = {
@@ -603,12 +653,12 @@ const handlers = {
       if (anchor) scrollToAnchor(anchor); // the link pointed at a section, not the top
       return;
     }
-    // not markdown: hand it to the browser as a download
-    saveBlob(name, [base64ToBytes(base64)]);
+    // not text: a picture is shown, anything else is handed over as a download
+    receiveFile(path, name, [base64ToBytes(base64)]);
   },
 
   /** A piece of a download too big for one message; the last one saves the file. */
-  artifact_part({ downloadId, name, seq, total, size, base64 }) {
+  artifact_part({ downloadId, path, name, seq, total, size, base64 }) {
     let d = downloads.get(downloadId);
     if (!d) {
       const strip = document.createElement('div');
@@ -623,7 +673,7 @@ const handlers = {
     if (d.got < total) return;
     downloads.delete(downloadId);
     d.strip.remove();
-    saveBlob(name, d.parts);
+    receiveFile(path, name, d.parts);
   },
 
   doc_image({ from, projectPath, href, mediaType, data, _host }) {
@@ -1722,7 +1772,7 @@ $('doc-full').onclick = () => setDocFull(!$('doc-viewer').classList.contains('fu
 setDocFull(localStorage.getItem('docFull') === '1');
 
 $('doc-download').onclick = () => {
-  if (openDoc.path) sendTo(openDoc.hostId, { type: 'read_artifact', path: openDoc.path, asText: false });
+  if (openDoc.path) requestDownload(openDoc.hostId, openDoc.path);
 };
 
 /** A file named in passing — resolved against the chat's project, not a document. */
@@ -1840,7 +1890,7 @@ $('doc-body').addEventListener(
 // ---------- project file explorer ----------
 // Docs that are the work itself live in the project, not in the inbox. This
 // walks the folder in place: markdown opens in the same viewer (comments and
-// all), anything else downloads.
+// all), a picture opens in the lightbox, anything else downloads.
 
 let explorer = { hostId: null, projectPath: null, path: null };
 
@@ -1879,7 +1929,8 @@ function renderExplorer({ projectPath, path, parent, entries }) {
     // only the icon: the host decides for real whether a file can be shown
     const readable = !entry.dir && READABLE.test(entry.name);
     const row = el('div', 'picker-item exp-row', '');
-    row.append(el('span', 'exp-icon', entry.dir ? '📁' : readable ? '📄' : '⬇'));
+    const picture = !entry.dir && imageMimeOf(entry.name);
+    row.append(el('span', 'exp-icon', entry.dir ? '📁' : readable ? '📄' : picture ? '🖼' : '⬇'));
     const name = el('span', 'exp-name', entry.name);
     if (docComments.unseenForDoc(entry.path)) name.append(el('span', 'exp-dot', ''));
     row.append(name);
@@ -1890,7 +1941,7 @@ function renderExplorer({ projectPath, path, parent, entries }) {
       down.title = 'download';
       down.onclick = (e) => {
         e.stopPropagation();
-        sendTo(explorer.hostId, { type: 'read_artifact', path: entry.path, asText: false });
+        requestDownload(explorer.hostId, entry.path);
       };
       row.append(down);
       const star = el('button', 'exp-star', '☆');
@@ -1910,7 +1961,7 @@ function renderExplorer({ projectPath, path, parent, entries }) {
 
     row.onclick = () => {
       if (entry.dir) return openExplorer(explorer.hostId, projectPath, entry.path);
-      // anything readable opens in the viewer; the host hands the rest over as a download
+      // anything readable opens in the viewer, a picture in the lightbox; the rest downloads
       sendTo(explorer.hostId, { type: 'read_artifact', path: entry.path, asText: true });
     };
     list.append(row);
@@ -3478,6 +3529,17 @@ lightboxImg.addEventListener('wheel', (e) => {
 });
 
 $('lightbox').onclick = () => ($('lightbox').hidden = true); // backdrop only
+
+// Whatever is on show can be kept: a file under its own name, a picture from
+// the feed or a document under a name made from its type.
+$('lightbox-save').onclick = async (e) => {
+  e.stopPropagation();
+  const src = lightboxImg.src;
+  if (!src) return;
+  const blob = await (await fetch(src)).blob();
+  const ext = Object.keys(IMAGE_MIME).find((k) => IMAGE_MIME[k] === blob.type) ?? 'png';
+  saveBlob(lightboxFile?.url === src ? lightboxFile.name : `image.${ext}`, blob);
+};
 
 // Escape closes whatever is on top, one layer at a time — the picture over the
 // document, the thread over the chat — and never the chat itself.
