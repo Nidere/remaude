@@ -1292,13 +1292,27 @@ function saveDrafts() {
  * that chat has ever had — a resume mints a new one, and that is precisely the
  * moment a draft used to disappear.
  */
-function draftKeyOf(chat) {
-  return chat.sessionId ?? chat.resumeId ?? chat.id;
+//
+// A draft also belongs to a person, not only to a chat. A shared chat is open
+// in the owner's browser and in the guest's at once, and what one of them is
+// typing is nobody else's business until it is sent. The owner's drafts keep
+// the bare ids they always had; a guest's are filed under their email in front.
+function draftPrefix(who) {
+  return who === '@owner' ? '' : `${who}|`;
 }
 
-function draftFor(chat) {
-  for (const id of sessionIdsOf(chat)) if (drafts[id]) return drafts[id];
-  return drafts[chat.id] ?? null;
+function draftIdsOf(chat, who) {
+  const p = draftPrefix(who);
+  return [...sessionIdsOf(chat), chat.id].map((id) => p + id);
+}
+
+function draftKeyOf(chat, who) {
+  return draftPrefix(who) + (chat.sessionId ?? chat.resumeId ?? chat.id);
+}
+
+function draftFor(chat, who) {
+  for (const id of draftIdsOf(chat, who)) if (drafts[id]) return drafts[id];
+  return null;
 }
 
 // ---------- threads inside a chat ----------
@@ -2232,10 +2246,10 @@ const handlers = {
     // it has been said — the draft of it has served its purpose. The dictated cards
     // have not: they are other pieces, still waiting, and keep the time they had
     // (a fresh stamp from this clock could outrank the next save from a phone).
-    const waiting = draftFor(chat);
-    for (const id of sessionIdsOf(chat)) delete drafts[id];
-    delete drafts[chat.id];
-    if (waiting?.cards?.length) drafts[draftKeyOf(chat)] = { text: '', at: waiting.at, cards: waiting.cards };
+    const sender = identityOf(ws);
+    const waiting = draftFor(chat, sender);
+    for (const id of draftIdsOf(chat, sender)) delete drafts[id];
+    if (waiting?.cards?.length) drafts[draftKeyOf(chat, sender)] = { text: '', at: waiting.at, cards: waiting.cards };
     saveDrafts();
     pushHistory(chatId, userMsg);
     broadcast({ type: 'chat_message', chatId, msg: userMsg });
@@ -2318,7 +2332,7 @@ const handlers = {
     // mistake worth a red banner — it re-lands on the chat as soon as the
     // snapshot arrives.
     const chat = findChatSafe(chatId);
-    const draft = chat && draftFor(chat);
+    const draft = chat && draftFor(chat, identityOf(ws));
     if (draft) send(ws, { type: 'draft', chatId, ...draft });
   },
 
@@ -2332,18 +2346,18 @@ const handlers = {
       .filter((c) => c && typeof c.text === 'string' && c.text.trim())
       .map((c) => ({ id: String(c.id ?? ''), text: c.text }));
     if (body.length + pieces.reduce((n, c) => n + c.text.length, 0) > DRAFT_MAX) throw new Error(`the draft is too long to keep (over ${DRAFT_MAX} characters)`);
-    const key = draftKeyOf(chat);
+    const who = identityOf(ws);
+    const key = draftKeyOf(chat, who);
     // an older copy must never overwrite a newer one — two devices may be typing
-    const known = draftFor(chat);
+    const known = draftFor(chat, who);
     const stamp = Number(at) || Date.now();
     if (known && known.at > stamp) return;
-    for (const id of sessionIdsOf(chat)) delete drafts[id]; // one draft per chat, under its current id
-    delete drafts[chat.id];
+    for (const id of draftIdsOf(chat, who)) delete drafts[id]; // one draft per person per chat, under its current id
     if (body.trim() || pieces.length) drafts[key] = pieces.length ? { text: body, at: stamp, cards: pieces } : { text: body, at: stamp };
     saveDrafts();
-    // the person's other devices should see it appear
+    // the person's other devices should see it appear — and nobody else's
     for (const c of clients)
-      if (c !== ws && c.readyState === c.OPEN && (!c.guest || guestChatIds(c.guest).has(chatId)))
+      if (c !== ws && c.readyState === c.OPEN && identityOf(c) === who)
         send(c, { type: 'draft', chatId, ...(drafts[key] ?? { text: '', at: stamp }) });
   },
 
