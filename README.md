@@ -1,18 +1,96 @@
 # remaude
 
-A web shell for Claude Code: one browser UI instead of many VS Code windows — every project and chat in one place, reachable from anywhere, including a phone.
+**Your Claude Code sessions, from any browser.** remaude runs Claude Code on your
+own machines and puts every project, chat and background agent into one web app —
+on the desktop, or on your phone from anywhere.
 
-Working software, not a proposal. To run your own instance, see [DEPLOY.md](DEPLOY.md).
+It is not a viewer and not a wrapper around a terminal: each chat is a live
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript.md)
+session, and the UI is built on its structured event stream. You can start work at
+your desk, approve a permission request from the bus and read the finished report
+in bed.
 
-## Why
+Working software, in daily use. To run your own instance, see [DEPLOY.md](DEPLOY.md).
 
-Several VS Code windows, each with its own Claude Code chats:
+## Highlights
 
-- no single place showing every chat and its state (thinking / waiting for you / waiting for permission);
-- full tool and subagent output floods the screen;
-- you are tied to the machine — no way to reach your sessions from a phone.
+- **Every chat in one sidebar.** Hosts → projects → chats → live subagent rows,
+  with honest status: thinking, waiting for you, waiting for permission, done.
+- **Talk while it works.** Messages sent mid-turn steer the running session; the
+  host makes sure they get answered in words, not only in the model's thinking.
+- **Phone-first.** Installable PWA, push notifications, voice dictation, thumb-sized
+  controls, keep-the-screen-awake switch.
+- **Documents, not just chat.** Reports and plans the model writes land in an
+  inbox; you read them in a full-window viewer and comment on any fragment,
+  Confluence-style, and the chat answers in that thread.
+- **Several machines, several people, several accounts.** One browser talks to
+  all your hosts at once; chats, projects or whole hosts can be shared with a
+  colleague; one machine can run sessions under different Claude accounts.
+- **No open ports.** Hosts dial out to a small relay on your own VPS. No port
+  forwarding, no static IP, works behind CGNAT.
 
-remaude **replaces the VS Code chat UI** rather than mirroring it. VS Code stays an editor; Claude Code sessions live here. Diff viewers, a code editor and other interactive extras are deliberately out of scope.
+## Features
+
+### Conversation
+- Streaming of both reasoning and answer; interrupt; steering messages mid-run.
+- Tool calls collapse into chips that load their output on demand; one toggle hides
+  tools altogether. Subagents and background agents are grouped and tracked live.
+- **Threads**: reply to a specific message, and the answer is filed under it instead
+  of the main feed.
+- Markdown with tables, links to sections and neighbouring files; any file named in
+  a reply opens with a click.
+- Permission cards (allow / deny) and modes up to `bypassPermissions`; model and
+  reasoning effort per chat.
+- In bypass mode, the few requests that still trip Claude Code's safety checks get a
+  **second opinion** from a separate small session first: obviously harmless
+  clean-ups go through, the rest reach you with its reasoning. It never says no
+  for you.
+- Attach anything: paste images, pick from the phone's gallery or camera, upload
+  files of any size (sent in chunks).
+- **Voice input**: a mic button transcribes speech into draft cards you can review,
+  stack and send as one message.
+- Per-chat drafts that survive reloads; drafts in a shared chat are per person.
+- Save a whole conversation as one readable markdown document.
+
+### Projects and sessions
+- A project is a folder on the host, picked in the UI (from a phone too); new
+  folders can be created right there.
+- Resume any past session from disk — including ones started in VS Code or the
+  CLI — with its full history. Full-text search across saved transcripts.
+- Chats sleep when nobody uses them and wake on the next message, so dozens of
+  chats cost no processes. Optional auto-close for idle one-off chats.
+- Open chats survive host restarts and reboots.
+- Drag chats between projects; rename and close without touching anything on disk.
+- **Instructions per machine and per project**, edited in the UI and added to the
+  prompt of every chat in scope. A project can pin which Claude account it runs
+  under and restart its sessions in one click.
+
+### Files and documents
+- An attachments panel per chat or project: image gallery with zoom, document
+  inbox, and a file explorer for the project.
+- Inline comment threads on documents are stored next to the document
+  (`*.comments.json`), so the discussion travels with the repository.
+
+### Remote access and infrastructure
+- Google sign-in with an allowlist, plus trusted devices (see below).
+- Connecting a machine takes one invite link — open it, or `curl` it, on that
+  machine. Windows and macOS (one-line installer).
+- Sharing: a chat, a project or a whole host with another account. Guests read
+  and write, see the shared items next to their own, but cannot control the host;
+  the model is told who is speaking.
+- Push notifications ("waiting for permission", "done", with the actual reply) and
+  tab-level signals; no pushes to a device you are already looking at.
+- Claude usage limits (5-hour, weekly, per-model) and context fill in the header;
+  signing back in to Claude from the UI when the login expires.
+- Host autostart (Task Scheduler / launchd) with a watchdog; restart from settings.
+- **Server mode**: one button moves the host out of the desktop session, so the
+  machine keeps answering with nobody logged in.
+- **Notification folder**: any program on the machine can reach your phone by
+  dropping a small JSON file into `~/.remaude/notify/`.
+- **Project extensions**: a project can ship its own panels in `.remaude-ext/` —
+  HTML in a sandboxed frame, fed by a command the host runs after the owner
+  allows it. See [docs/extensions.md](docs/extensions.md).
+- Daily backups of transcripts and host state to S3 (see below).
 
 ## How it works
 
@@ -30,121 +108,89 @@ remaude **replaces the VS Code chat UI** rather than mirroring it. VS Code stays
              │ outbound WSS (the host dials out —
              │ no port forwarding, DDNS or static IP)
 ┌────────────┴─────────────┐
-│ Host agent (Windows/mac):│
-│ autostart, Agent SDK,    │
-│ sessions, files, limits  │
+│ Host (Windows / macOS):  │
+│ Agent SDK sessions,      │
+│ transcripts, files       │
 └──────────────────────────┘
 ```
 
-- **A chat is a live Agent SDK session** (`query()`) with its own `cwd`. Input is an open async iterator, so you can message the model while it is still working.
-- The host also serves the same UI on `127.0.0.1:7699`, so it is usable with no relay at all.
-- Remote browsers are tunnelled through the relay and served by the **same code path** as local ones (`VirtualClient`), so the feature set is identical inside and outside the home network.
-- **One browser talks to several hosts at once** — your own machines plus anyone who shared a chat with you. The relay tags every message with its host and routes commands back accordingly, so all chats live in one sidebar, grouped by source.
-- Everything the UI renders is the SDK's structured event stream (messages, `tool_use`/`tool_result`, stream deltas); filtering happens at the protocol level, never by parsing text.
+- **Host** (`src/host`) — a Node process on each of your machines. It runs the
+  sessions, reads transcripts, serves files, and also serves the UI itself on
+  `127.0.0.1:7699`, so it works with no relay at all.
+- **Relay** (`src/relay`) — Google OAuth, the tunnel between browsers and hosts,
+  pairing and Web Push. Remote browsers go through the *same code path* as local
+  ones, so the feature set is identical at home and away.
+- **Web** (`src/web`) — vanilla JS, no build step.
+
+A chat is a live `query()` whose input is an open async iterator — that is what
+makes mid-turn messages possible. Everything on screen comes from the SDK's
+structured events (`tool_use` / `tool_result`, stream deltas,
+`parent_tool_use_id`), never from parsing text. The SDK behaviour remaude relies
+on, verified with live probes, is written up in
+[docs/agent-sdk-notes.md](docs/agent-sdk-notes.md).
 
 **Data model:** account (Google) → hosts → projects → chats → subagents.
 
-## Features
-
-**Chat and transcript**
-- live streaming of both reasoning and answer, interrupt, and steering messages sent mid-run;
-- tool calls collapse into expandable chips, subagents are grouped, and one checkbox hides tool output entirely;
-- markdown rendering with a copy-the-source button, timestamps, author names, and a lightbox for images;
-- permission banners (allow/deny) and a mode switch up to `bypassPermissions`; model and reasoning effort selectable per chat;
-- images: paste from the clipboard, or the 📎 button on mobile (gallery/camera); everything is normalised to PNG and downscaled;
-- each chat keeps its own composer draft.
-
-**Projects and sessions**
-- sidebar grouped by host — your machines by name, other people's by owner email — then projects → chats, with status dots, unread counters and search;
-- a project is a subfolder of the host's projects root, picked from a list in the UI — works from a phone too;
-- past chats: saved sessions from disk (including ones started in VS Code or the CLI) can be resumed with their full history;
-- rename and close chats or projects without deleting anything on disk;
-- open chats survive host restarts and reboots — they are resumed automatically.
-
-**Infrastructure and remote access**
-- Google sign-in with a strict allowlist and trusted devices; the UI opens for every authorised user, hosts or no hosts;
-- connecting a machine takes one invite link: press "add host", then open that link — or `curl` it — on the machine itself;
-- chat sharing with another account: the guest reads and writes, but cannot control the host, and sees shared chats next to their own;
-- installable PWA with push notifications ("waiting for permission", "done") plus tab-level signals;
-- Claude usage limits (5-hour / weekly / per-model windows) and context fill shown in the header;
-- signing in to Claude straight from the UI when OAuth expires — the link opens on any device;
-- host autostart (Task Scheduler on Windows, launchd on macOS) and a restart button in settings;
-- server mode: one button moves the host out of the desktop session and signs the owner out, so the machine keeps answering with nobody logged into it, across reboots nobody is there for;
-- one-command macOS installer: the relay serves `install.sh` with its own address baked in.
-
-**Project extensions**
-- a project ships its own panels in `.remaude-ext/` — its HTML in a sandboxed frame, fed by a command the host runs in the project folder after the owner allows it; see [docs/extensions.md](docs/extensions.md).
-
-## Access model
+## Security model
 
 Three independent locks:
 
-1. **Account** — Google OAuth plus an allowlist.
-2. **Device** — trusted permanently once it arrives from the same public IP as the owner's host (silently, i.e. at home), or once a one-time code from the site is entered in the settings of an already trusted device.
-3. **Host** — bound to an account by the token it receives when the invite link is redeemed on that machine. The host never learns anything about Google: it holds an opaque token, and the relay knows which account that token belongs to.
+1. **Account** — Google OAuth plus an allowlist (or a share from an owner).
+2. **Device** — trusted once it arrives from the same public IP as the owner's
+   host (i.e. at home), or once a one-time code is entered on an already trusted
+   device.
+3. **Host** — bound to an account by the token it receives when its invite link is
+   redeemed. The host never sees Google credentials; the relay maps the token to
+   an account.
 
-Transcripts contain everything, including secrets that wander in by accident, so nothing is reachable without auth and there are no public links. The relay terminates TLS and can technically see traffic: it is your own server — a deliberate trade-off instead of end-to-end encryption.
+Transcripts contain everything, secrets included, so nothing is reachable without
+auth and there are no public links. The relay terminates TLS and could technically
+see traffic: it is your own server — a deliberate trade-off instead of end-to-end
+encryption.
 
-## Verified Agent SDK behaviour
+## Getting started
 
-Everything below was checked with live probes kept in `experiments/` — executable documentation rather than notes.
+Full instructions are in [DEPLOY.md](DEPLOY.md). In short:
 
-| Capability | How | |
-|---|---|---|
-| Multi-turn conversation | `query({ prompt: AsyncIterable<SDKUserMessage> })`, plus `interrupt()` | ✅ |
-| Resuming sessions | `resume: <session-id>`; storage is shared with VS Code and the CLI (`~/.claude/projects/<slug>/<id>.jsonl`). Context is restored and the id is kept — but **past messages are never replayed into the stream**, so transcript history is read from the JSONL directly (`src/host/transcripts.js`, best effort) | ✅ |
-| System prompt across a resume | a resumed session keeps the system prompt it was **started** with: a changed `systemPrompt.append` reaches new chats only (checked 2026-11: started with one codeword, resumed with another, it named the first) | ⚠ |
-| Permission prompts in your own UI | the `canUseTool` callback; still invoked for dialog tools even in bypass mode | ✅ |
-| Permission modes | `permissionMode`: `default` / `acceptEdits` / `plan` / `bypassPermissions` / …; subagents inherit it | ✅ |
-| Streaming | `includePartialMessages: true` → `stream_event` messages, thinking deltas included | ✅ |
-| Filtering subagents | `parent_tool_use_id` (`null` for the main conversation) | ✅ |
-| Images in and out | base64 inside `tool_result` blocks; on input, image blocks in `SDKUserMessage.message.content` | ✅ |
-| Subscription limits | `query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()` returns the `/usage` data: `rate_limits.five_hour/.seven_day` (`utilization`, `resets_at`), per-model windows, extra credits. Live sessions only; officially unstable, so it is isolated in `usage.js` | ⚠ |
-| Context and account | `getContextUsage()` (percentage and tokens), `accountInfo()` (email, subscription) | ✅ |
+1. Stand up the relay on a small VPS with your domain (Caddy handles TLS).
+2. Sign in with Google, press **Add host**, and open the invite link on the machine
+   that should run sessions.
+3. Pick a project folder and start a chat.
 
-**Constraint:** two frontends on the same *live* session at once are not supported (the transcript can be corrupted). A VS Code session can be resumed in remaude, but from then on it belongs here.
+### Backups
 
-Docs: [Agent SDK TypeScript](https://code.claude.com/docs/en/agent-sdk/typescript.md) · [streaming](https://code.claude.com/docs/en/agent-sdk/streaming-output.md) · [sessions](https://code.claude.com/docs/en/agent-sdk/sessions.md) · [subagents](https://code.claude.com/docs/en/agent-sdk/subagents.md) · [permissions](https://code.claude.com/docs/en/agent-sdk/permissions.md)
-
-## Backups
-
-Everything a machine holds that no repository does lives in two folders:
-`~/.claude/projects` (the transcript of every conversation, written by Claude
-Code itself) and `~/.remaude` (the inbox index, chat threads, read marks,
-drafts, the list of projects and their chat names). A dead disk takes both.
+What a machine holds that no repository does lives in two folders:
+`~/.claude/projects` (every transcript) and `~/.remaude` (inbox index, threads,
+read marks, drafts, project list).
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\backup.ps1 -Install   # daily, 04:30
 powershell -ExecutionPolicy Bypass -File scripts\backup.ps1            # now
-powershell -ExecutionPolicy Bypass -File scripts\backup.ps1 -Restore   # back onto a fresh machine
+powershell -ExecutionPolicy Bypass -File scripts\backup.ps1 -Restore   # onto a fresh machine
 ```
 
-It syncs both folders to `s3://remaude-backup-<aws-account>` — private, encrypted,
-old versions kept for a month — and leaves behind what a backup should not
-carry: the relay's ssh key, the oauth secret, logs. `host.json` does go, relay
-token included: without it a restored machine is not the same host.
+They go to a private, encrypted, versioned bucket `s3://remaude-backup-<aws-account>`;
+the relay's ssh key, the OAuth secret and logs stay behind.
 
 ## Not there yet
 
-- **LAN mode**: traffic still goes through the relay even at home. The host already serves the UI itself; what is missing is an opt-in bind to the LAN interface with a token. Fully automatic "same network → connect directly" is blocked by mixed content and Private Network Access rules in browsers.
-- **Revoking access from the UI**: removing a trusted device or unpairing a host means editing `relay-state.json` on the server.
-- **Relay state backups** and session cookie rotation (the machine itself is covered, see Backups).
-- **Single-file binaries and a tray icon** — for now it is an installer plus OS-level autostart.
+- **LAN mode** — traffic goes through the relay even at home. The host already
+  serves the UI; what is missing is an opt-in bind to the LAN interface.
+- **Revoking access from the UI** — removing a trusted device or unpairing a host
+  still means editing `relay-state.json` on the server.
+- **Relay state backups** and session cookie rotation.
+- **Single-file binaries and a tray icon** — for now it is an installer plus
+  OS-level autostart.
 
-## Rejected alternatives
-
-- **A passive JSONL transcript viewer** — cannot reply: VS Code sessions expose no input API, and the JSONL format is undocumented.
-- **Built-in tooling** — claude.ai/code only shows cloud sessions; `/export` is a one-off plain text dump.
-- **Headless CLI with stream-json** — no long-lived bidirectional stream and no permission requests in the stream.
-- **Hosting on the PC itself (domain → home IP, no relay)** — dynamic IP needs DDNS, the router needs port forwarding, CGNAT breaks it entirely, and you end up running your own TLS and an open port exposed to scanners. A ~$5/month relay removes all of it, and hosts only ever dial out.
-- **A native folder picker on the host** — useless for remote access: the dialog opens on a machine you cannot reach.
-
-## Layout
+## Repository layout
 
 ```
-src/host/    host agent: SDK sessions, WS protocol, transcripts, relay link
-src/relay/   relay: OAuth, tunnelling, push, pairing
-src/web/     UI (vanilla JS, no build step) and the macOS installer
-scripts/     deployment and autostart helpers
-experiments/ live probes used to verify SDK behaviour and the UI
+src/host/     host: SDK sessions, WS protocol, transcripts, relay link
+src/relay/    relay: OAuth, tunnelling, push, pairing
+src/web/      UI (vanilla JS, no build step) and the macOS installer
+scripts/      deployment, autostart, server mode, backups
+docs/         extension format, Agent SDK notes
+experiments/  offline tests (test-*.mjs), live SDK probes, browser checks
 ```
+
+Contributing notes for humans and agents alike are in [CLAUDE.md](CLAUDE.md).
