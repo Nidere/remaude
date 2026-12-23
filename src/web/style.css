@@ -1416,6 +1416,10 @@ body.editing .project.drop-target { outline: 2px solid var(--accent); background
   overflow: hidden;
   cursor: default;
 }
+.agent-item[hidden] { display: none; }
+.commands-fold { cursor: pointer; }
+.commands-fold:hover { color: var(--text); }
+.command-item { padding-left: 54px; }
 .agent-label { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .agent-time { font-variant-numeric: tabular-nums; opacity: 0.75; flex-shrink: 0; }
 .status-dot.agent-running { background: var(--yellow); animation: pulse 1.2s infinite; }

@@ -1334,6 +1334,55 @@ function backgroundShown(chat) {
   return (chat?.background ?? []).filter((t) => !(/agent/i.test(t.type ?? '') && rows.has(t.description)));
 }
 
+const isAgentTask = (t) => /agent/i.test(t.type ?? '');
+const isWorkflowTask = (t) => /workflow/i.test(t.type ?? '');
+const openCommands = new Set(); // chatIds whose background commands are unfolded in the sidebar
+
+/**
+ * Sidebar rows for the background tasks. Agents and workflows get a line each.
+ * Commands are builds, tests and waits, a dozen at a time under a busy chat, and
+ * they buried the agents: two or more fold into one line that a click opens.
+ */
+function backgroundRows(chatId, tasks) {
+  const rowOf = (t) => {
+    const row = el('div', 'agent-item', '');
+    row.append(el('span', 'status-dot background', ''));
+    const icon = isWorkflowTask(t) ? '⚙' : isAgentTask(t) ? '◆' : '▸';
+    row.append(el('span', 'agent-label', `${icon} ${t.description || t.type}`));
+    row.title = [t.type, t.description].filter(Boolean).join(' · ');
+    return row;
+  };
+  const isCommand = (t) => !isAgentTask(t) && !isWorkflowTask(t);
+  const commands = tasks.filter(isCommand).map(rowOf);
+  const rows = tasks.filter((t) => !isCommand(t)).map(rowOf);
+  if (commands.length < 2) return [...rows, ...commands];
+
+  const fold = el('div', 'agent-item commands-fold', '');
+  const label = el('span', 'agent-label', '');
+  fold.append(el('span', 'status-dot background', ''), label);
+  fold.setAttribute('role', 'button');
+  fold.tabIndex = 0;
+  const show = () => {
+    const open = openCommands.has(chatId);
+    label.textContent = `${open ? '▾' : '▸'} ${commands.length} commands`;
+    fold.title = open ? 'hide the background commands' : 'show the background commands';
+    fold.setAttribute('aria-expanded', String(open));
+    for (const row of commands) row.hidden = !open;
+  };
+  fold.onclick = () => {
+    if (!openCommands.delete(chatId)) openCommands.add(chatId);
+    show();
+  };
+  fold.onkeydown = (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    fold.onclick();
+  };
+  for (const row of commands) row.classList.add('command-item');
+  show();
+  return [...rows, fold, ...commands];
+}
+
 /** Any background task at all keeps an idle chat from looking finished. */
 function hasBackground(chat) {
   return (chat?.background ?? []).length > 0;
@@ -1701,14 +1750,7 @@ function renderHostProjects(root, hostId, hostState) {
         proj.append(row);
       }
       // workflows and background commands, the same way
-      for (const t of backgroundShown(chat)) {
-        const row = el('div', 'agent-item', '');
-        row.append(el('span', 'status-dot background', ''));
-        const icon = /workflow/i.test(t.type ?? '') ? '⚙' : /agent/i.test(t.type ?? '') ? '◆' : '▸';
-        row.append(el('span', 'agent-label', `${icon} ${t.description || t.type}`));
-        row.title = t.type ?? '';
-        proj.append(row);
-      }
+      proj.append(...backgroundRows(c.id, backgroundShown(chat)));
     }
     if (filter && !visibleChats && !p.path.toLowerCase().includes(filter)) continue;
     root.append(proj);
