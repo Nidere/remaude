@@ -30,6 +30,9 @@ const server = createServer(async (req, res) => {
 });
 
 const asked = []; // { type, host }
+let holdParts = false; // the slow rows wait until the test lets them go
+let releaseParts = () => {};
+let sayPart = () => {};
 const wss = new WebSocketServer({ server, path: '/ws' });
 wss.on('connection', (ws) => {
   const say = (o) => ws.send(JSON.stringify(o));
@@ -54,7 +57,18 @@ wss.on('connection', (ws) => {
         m._host === 'host-b'
           ? { cli: '2.1.220', pkg: '0.3.220', latest: '0.3.280', stale: true }
           : { cli: '2.1.280', pkg: '0.3.280', latest: '0.3.280', stale: false };
-      say({ type: 'settings', _host: m._host ?? 'host-a', userName: h.userName, projectsRoot: h.projectsRoot, relay: { paired: true, connected: true }, claudeAuth: { loggedIn: true, email: 'a@b.c', subscriptionType: 'max' }, serverMode: { ready: true, reason: '' }, cli });
+      const host = m._host ?? 'host-a';
+      const known = { type: 'settings', _host: host, userName: h.userName, projectsRoot: h.projectsRoot, relay: { paired: true, connected: true } };
+      const slow = { claudeAuth: { loggedIn: true, email: 'a@b.c', subscriptionType: 'max' }, serverMode: { ready: true, reason: '' }, cli };
+      // host-b is from before the answer came in parts, and must go on working
+      if (host === 'host-b') return say({ ...known, ...slow });
+      const profile = m.profile ?? 'personal';
+      say({ ...known, profiles: ['personal', 'work'], defaultProfile: 'personal', profile, pending: Object.keys(slow) });
+      releaseParts = () => {
+        for (const [part, value] of Object.entries(slow)) say({ type: 'settings_part', _host: host, part, value, profile });
+      };
+      sayPart = (over) => say({ type: 'settings_part', _host: host, profile, ...over });
+      if (!holdParts) releaseParts();
     }
   });
 });
@@ -183,7 +197,39 @@ ok('the CLI row is that computer\'s, and offers only what it needs');
 await page.click('#host-settings-cancel'); // the panel covers the header, gear and all
 await wait(100);
 
-// 9. the header's gear is the browser's own, and asks no computer anything
+// 9. the panel does not wait for the slow rows: it opens on what the host knows,
+// says what is still being checked, and each row arrives by itself
+holdParts = true;
+const rows = () =>
+  page.evaluate(`(() => ({
+    open: !document.getElementById('host-settings').hidden,
+    auth: document.getElementById('claude-auth-status').textContent,
+    server: document.getElementById('server-mode-status').textContent,
+    serverOff: document.getElementById('server-mode').disabled,
+    cli: document.getElementById('cli-status').textContent,
+  }))()`);
+await openSettingsOf(HOSTS['host-a'].name);
+await wait(300);
+const early = await rows();
+if (!early.open) await fail('the panel waited for the slow checks');
+for (const row of ['auth', 'server', 'cli']) if (!early[row].includes('checking')) await fail(`the ${row} row says "${early[row]}" before anything is known`);
+if (!early.serverOff) await fail('server mode could be pressed before the host said it is safe');
+sayPart({ part: 'claudeAuth', value: { loggedIn: false }, profile: 'work' });
+sayPart({ part: 'cli', value: { cli: '9.9.9', pkg: '9.9.9', latest: '9.9.9' }, _host: 'host-b' });
+await wait(150);
+const stray = await rows();
+if (stray.auth !== early.auth) await fail(`another account's answer landed here: "${stray.auth}"`);
+if (stray.cli !== early.cli) await fail(`another computer's answer landed here: "${stray.cli}"`);
+releaseParts();
+await wait(150);
+const late = await rows();
+if (!late.auth.includes('a@b.c') || late.server !== '' || late.serverOff || !late.cli.includes('2.1.280')) await fail(`the rows never filled in: ${JSON.stringify(late)}`);
+ok('the panel opens at once, and the slow rows fill in as they are known');
+holdParts = false;
+await page.click('#host-settings-cancel');
+await wait(100);
+
+// 10. the header's gear is the browser's own, and asks no computer anything
 const before = asked.length;
 await page.click('#settings-btn');
 await page.waitForFunction(`!document.getElementById('settings').hidden`, { timeout: 3000 }).catch(() => fail('the device settings did not open'));

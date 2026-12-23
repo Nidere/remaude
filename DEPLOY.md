@@ -70,6 +70,15 @@ child of a shell dies with it, silently. The script hands the launch to the task
 The task runs through `scripts/start-host.vbs`, so no console window flashes on
 every check; each start the watchdog had to make is noted in `~/.remaude/watchdog.log`.
 
+The task runs at normal priority. A task registered before that setting existed is at
+the scheduler's default, below normal, where a busy build starves the host and every
+chat in it. This raises it in place (a task with a stored password asks for it again,
+so there run the `-Install -AtBoot` line below instead):
+
+```powershell
+$t = Get-ScheduledTask 'remaude host'; $t.Settings.Priority = 5; $t | Set-ScheduledTask
+```
+
 #### Starting before anyone logs in
 
 A task registered that way runs "only when the user is logged on", so after a

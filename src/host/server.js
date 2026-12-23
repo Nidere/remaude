@@ -17,7 +17,7 @@ import {
   watchFile,
   unwatchFile,
 } from 'node:fs';
-import { homedir, userInfo, hostname } from 'node:os';
+import { homedir, userInfo, hostname, setPriority, constants as osConstants } from 'node:os';
 import { join, dirname, extname, resolve, sep, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -65,6 +65,18 @@ import {
 const PORT = Number(process.env.REMAUDE_PORT ?? 7699);
 const WEB_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const CONFIG_PATH = process.env.REMAUDE_CONFIG ?? join(homedir(), '.remaude', 'host.json');
+
+// Everything started from a chat is a descendant of this process, builds included,
+// and on a machine they have filled to the last core the interface must still get
+// its turn. Windows does not hand "above normal" down: the children start at
+// normal. Elsewhere raising a priority takes root, and children would inherit it.
+if (process.platform === 'win32') {
+  try {
+    setPriority(osConstants.priority.PRIORITY_ABOVE_NORMAL);
+  } catch (e) {
+    console.error(`could not raise the host's priority: ${e.message}`);
+  }
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -1957,9 +1969,21 @@ function startRelay() {
 let loginChild = null; // the single active `claude auth login` process
 let loginProfile = DEFAULT_PROFILE; // the account it is signing in to
 
+const CLAUDE_JSON_MS = 20_000;
+
 function runClaudeJson(args, profile) {
   return new Promise((resolveRun) => {
     const p = spawn('claude', args, { shell: true, env: profileEnv(profile) });
+    // one that never answers must not be waited for, nor left running: with a shell
+    // in between, kill() on Windows ends the shell and leaves claude behind
+    const timer = setTimeout(() => {
+      console.error(`claude ${args.join(' ')}: no answer in ${CLAUDE_JSON_MS / 1000}s, giving up`);
+      if (process.platform === 'win32' && p.pid) execFile('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      else p.kill();
+      resolveRun(null);
+    }, CLAUDE_JSON_MS);
+    p.on('close', () => clearTimeout(timer));
+    p.on('error', () => clearTimeout(timer));
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     p.on('close', () => {
@@ -3282,7 +3306,13 @@ const handlers = {
     sendChatMeta(chatId);
   },
 
-  async get_settings(ws, { profile: asked } = {}) {
+  /**
+   * What the host knows goes out at once. The rest is three programs to start
+   * (claude, PowerShell, npm), seconds on a good day and far more on a busy one,
+   * and the panel used to stay shut until the last of them was done. Now they are
+   * named in `pending`, run side by side, and each sends its own row.
+   */
+  get_settings(ws, { profile: asked } = {}) {
     const profile = asked && allProfiles().includes(asked) ? asked : defaultProfileName();
     send(ws, {
       type: 'settings',
@@ -3297,10 +3327,18 @@ const handlers = {
       profiles: allProfiles(),
       defaultProfile: defaultProfileName(),
       profile,
-      claudeAuth: await claudeAuthStatus(profile),
-      serverMode: await serverModeStatus(),
-      cli: await cliStatus(),
+      pending: ['claudeAuth', 'serverMode', 'cli'],
     });
+    const part = (name, asking) =>
+      asking
+        .catch((e) => {
+          console.error(`settings: ${name}: ${e.message}`);
+          return null;
+        })
+        .then((value) => send(ws, { type: 'settings_part', part: name, value, profile }));
+    part('claudeAuth', claudeAuthStatus(profile));
+    part('serverMode', serverModeStatus());
+    part('cli', cliStatus());
   },
 
   /**

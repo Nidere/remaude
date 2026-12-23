@@ -31,7 +31,11 @@ if ($Install) {
   )
   # the laptop on battery is still the laptop the sessions live on
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
+    -Priority 5
+  # The scheduler's own default is 7, "below normal", and everything the host starts
+  # inherits it: with a build filling every core, the chats and the checks behind the
+  # settings panel waited for whatever it left over. 5 is an ordinary program's priority.
 
   if (-not $AtBoot) {
     Register-ScheduledTask -TaskName $task -Action $action -Trigger $triggers -Settings $settings -Force -ErrorAction Stop | Out-Null

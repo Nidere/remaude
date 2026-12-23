@@ -795,7 +795,8 @@ const handlers = {
     $('conn-dot').classList.remove('on');
   },
 
-  settings({ userName, projectsRoot, permJudge, relay, claudeAuth, profiles, profile, defaultProfile, serverMode, cli, _host }) {
+  settings({ userName, projectsRoot, permJudge, relay, claudeAuth, profiles, profile, defaultProfile, serverMode, cli, pending, _host }) {
+    const opening = $('host-settings').hidden || settingsHost !== hostKey(_host);
     // these belong to the computer that answered, not to the app: with several
     // hosts connected, saving them anywhere else configures a stranger
     settingsHost = hostKey(_host);
@@ -812,10 +813,23 @@ const handlers = {
     if ($('host-settings').hidden) $('set-prompt').value = hostStates.get(settingsHost)?.hostPrompt ?? '';
     renderRelayStatus(relay);
     renderAuthProfiles(profiles ?? [], profile, defaultProfile);
-    renderClaudeAuth(claudeAuth);
-    renderServerMode(serverMode);
-    renderCli(cli);
+    // What takes the host a while to find out comes later, in settings_part. A host
+    // from before that sends everything here and names nothing as pending. Switching
+    // accounts changes only the account: the other rows keep what they say meanwhile.
+    const awaited = (part) => pending?.includes(part);
+    renderClaudeAuth(claudeAuth, awaited('claudeAuth'));
+    if (!awaited('serverMode')) renderServerMode(serverMode);
+    else if (opening) renderServerMode({ ready: false, reason: 'checking…', checking: true });
+    if (!awaited('cli')) renderCli(cli);
+    else if (opening) renderCli({ checking: true });
     $('host-settings').hidden = false;
+  },
+
+  settings_part({ part, value, profile, _host }) {
+    if (hostKey(_host) !== settingsHost) return; // the panel has moved on to another computer
+    if (part === 'claudeAuth' && profile === authProfile) renderClaudeAuth(value);
+    else if (part === 'serverMode') renderServerMode(value);
+    else if (part === 'cli') renderCli(value);
   },
 
   cli_update({ state, text }) {
@@ -3894,9 +3908,12 @@ $('auth-profile').addEventListener('change', function () {
   if (name?.trim()) sendTo(settingsTarget(), { type: 'create_profile', name: name.trim() });
 });
 
-function renderClaudeAuth(status) {
+function renderClaudeAuth(status, checking = false) {
   const node = $('claude-auth-status');
-  if (!status) {
+  if (checking) {
+    node.textContent = 'Claude account: checking…';
+    node.className = '';
+  } else if (!status) {
     node.textContent = 'Claude account: status unknown';
     node.className = '';
   } else if (status.loggedIn) {
@@ -4257,6 +4274,11 @@ function renderCli(state) {
   $('cli-block').hidden = !state;
   if (!state) return;
   button.hidden = !state.stale;
+  if (state.checking) {
+    line.className = '';
+    line.textContent = 'CLI: checking…';
+    return;
+  }
   button.disabled = false;
   // Claude Code and the npm package it ships in are numbered differently (2.1.220
   // against 0.3.220), and the two side by side read as unrelated. So the line is
@@ -4292,7 +4314,7 @@ function renderServerMode(state) {
   $('server-mode').hidden = !state;
   $('server-mode').disabled = !state?.ready;
   status.textContent = state?.reason ?? '';
-  status.className = state?.already ? 'ok' : state?.reason ? 'warn' : '';
+  status.className = state?.already ? 'ok' : state?.reason && !state.checking ? 'warn' : '';
 }
 
 function disarmServerMode() {
