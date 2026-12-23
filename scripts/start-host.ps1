@@ -21,6 +21,26 @@ New-Item -ItemType Directory -Force $logDir | Out-Null
 
 function Listening { [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) }
 
+# A host that is still starting has no port yet, and "not listening" used to be all
+# this script knew: a start that took longer than the minute between two checks got
+# a second host for company, which slowed the first, which got a third. Eight of
+# them were reading the same transcripts one evening. The host writes its pid to a
+# file the moment it starts (and so do we, and so does a host restarting itself);
+# while that process is alive and the file is fresh, somebody is already on the way.
+#
+# Ten minutes is the limit of that patience: a host that has not opened its port by
+# then is not going to, and the watchdog goes back to doing its job.
+$pidFile = "$logDir\host.$port.pid"
+function Starting {
+  $file = Get-Item $pidFile -ErrorAction SilentlyContinue
+  if (-not $file) { return $false }
+  if (((Get-Date) - $file.LastWriteTime).TotalMinutes -gt 10) { return $false }
+  $id = 0
+  if (-not [int]::TryParse("$(Get-Content $pidFile -Raw)".Trim(), [ref]$id)) { return $false }
+  $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
+  return [bool]($proc -and $proc.ProcessName -eq 'node')
+}
+
 if ($Install) {
   # through wscript: powershell.exe started by the scheduler flashes a console window, wscript does not
   $action = New-ScheduledTaskAction -Execute 'wscript.exe' `
@@ -110,6 +130,7 @@ if ($Install) {
 }
 
 if (Listening) { exit 0 }
+if (Starting) { exit 0 }
 
 if (-not $Direct) {
   if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { Start-ScheduledTask $task; exit 0 }
@@ -124,5 +145,7 @@ foreach ($name in 'server.log', 'server.err.log') {
   if (Test-Path "$logDir\$name") { Move-Item -Force "$logDir\$name" "$logDir\$($name -replace '\.log$', '.prev.log')" }
 }
 $node = (Get-Command node -ErrorAction Stop).Source
-Start-Process -WindowStyle Hidden -FilePath $node -ArgumentList 'src\host\server.js' -WorkingDirectory $repo `
-  -RedirectStandardOutput "$logDir\server.log" -RedirectStandardError "$logDir\server.err.log"
+$started = Start-Process -WindowStyle Hidden -FilePath $node -ArgumentList 'src\host\server.js' -WorkingDirectory $repo `
+  -RedirectStandardOutput "$logDir\server.log" -RedirectStandardError "$logDir\server.err.log" -PassThru
+# the host writes this itself a moment later; until then it is ours to say
+if ($started) { Set-Content -Path $pidFile -Value $started.Id -Encoding ascii }

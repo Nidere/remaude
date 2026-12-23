@@ -304,16 +304,35 @@ export function mapEntry(entry, { defaultAuthor = null, defaultAuthorId = '@owne
   };
 }
 
+/** The file as text — all of it, or its first `bytes` bytes. */
+function readStart(file, bytes) {
+  if (bytes == null) return readFileSync(file, 'utf-8');
+  const buf = Buffer.alloc(bytes);
+  const fd = openSync(file, 'r');
+  let got = 0;
+  try {
+    // one readSync is allowed to return less than it was asked for
+    for (let n; got < bytes && (n = readSync(fd, buf, got, bytes - got, got)) > 0; ) got += n;
+  } finally {
+    closeSync(fd);
+  }
+  return buf.toString('utf-8', 0, got);
+}
+
 /**
  * Session history as pseudo-SDK messages — exactly what the web client knows how
  * to render.
+ *
+ * `bytes` stops the read that far into the file: a history read later than the
+ * chat was opened must still be the history as of then, because everything
+ * written since has been followed by the tail and is already in the feed.
  */
-export function loadHistory(cwd, sessionId, { defaultAuthor = null, defaultAuthorId = '@owner' } = {}) {
+export function loadHistory(cwd, sessionId, { defaultAuthor = null, defaultAuthorId = '@owner', bytes = null } = {}) {
   const file = sessionFile(cwd, sessionId); // validates the id
 
   if (!file) return [];
   const messages = [];
-  for (const line of readFileSync(file, 'utf-8').split('\n')) {
+  for (const line of readStart(file, bytes).split('\n')) {
     if (!line.trim()) continue;
     let entry;
     try {

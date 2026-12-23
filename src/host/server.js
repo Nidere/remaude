@@ -41,6 +41,7 @@ import { RelayLink } from './relay-link.js';
 import { startNotifyInbox } from './notify-inbox.js';
 import { listExtensions, manifestOf, buildPage, runCommand, runAction, projectFile } from './extensions.js';
 import { TurnTags } from './turn-tags.js';
+import { ChatHistories } from './chat-histories.js';
 import { chatToMarkdown, exportFileName } from './export-md.js';
 import { threadMark, threadIdInText } from './thread-mark.js';
 import { withSenderMark } from './sender-mark.js';
@@ -65,6 +66,22 @@ import {
 const PORT = Number(process.env.REMAUDE_PORT ?? 7699);
 const WEB_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const CONFIG_PATH = process.env.REMAUDE_CONFIG ?? join(homedir(), '.remaude', 'host.json');
+
+// A host is alive well before it listens, and for those seconds the watchdog
+// (scripts/start-host.ps1) has no port to find. It reads this file instead and
+// leaves a host that is still starting alone — it used to start a second one,
+// and a third a minute later. Beside the config and named for the port, so a
+// throwaway host neither speaks for the real one nor leaves a file in its folder.
+const PID_PATH = join(dirname(CONFIG_PATH), `host.${PORT}.pid`);
+function notePid(pid) {
+  try {
+    mkdirSync(dirname(PID_PATH), { recursive: true });
+    writeFileSync(PID_PATH, String(pid));
+  } catch (e) {
+    console.error(`could not write ${PID_PATH}: ${e.message}`);
+  }
+}
+notePid(process.pid);
 
 // Everything started from a chat is a descendant of this process, builds included,
 // and on a machine they have filled to the last core the interface must still get
@@ -208,7 +225,15 @@ function accountPrompt(projectPath) {
 
 const clients = new Set();
 const pendingPermissions = new Map(); // requestId -> {resolve, chatId}
-const chatHistories = new Map(); // chatId -> messages to replay on reconnect
+// chatId -> messages to replay on reconnect; a reopened chat's are read off disk
+// only when first asked for (see chat-histories.js)
+const chatHistories = new ChatHistories({
+  // the tail was started before the history was read and knows none of its uuids yet
+  onLoad: (chatId, messages) => {
+    const seen = tails.get(chatId)?.seen;
+    if (seen) for (const m of messages) if (m.uuid) seen.add(m.uuid);
+  },
+});
 const backgroundWork = new Map(); // chatId -> [{id, type, description}], live background tasks as the session last reported
 const tails = new Map(); // chatId -> {file, offset, restBuf, seen, ownTexts, listener}
 const tailWaits = new Map(); // chatId -> timer, while the transcript is still to appear
@@ -361,7 +386,15 @@ function openSavedSession(
   chat.model = model ?? wanted; // what the header shows until the session speaks for itself
   if (effort) chat.effort = effort;
   if (pinned) chat.pinned = true;
-  chatHistories.set(chat.id, loadHistory(abs, sessionId, { defaultAuthor: userName }));
+  // Not read here: at startup this runs for every open chat, and the port waits for
+  // all of them. But the read, whenever it comes, stops where the file ends now —
+  // what is written after this moment reaches the feed through the tail, and a
+  // late read that took it in as well would have it twice, or swallow it as seen.
+  const file = sessionFile(abs, sessionId);
+  const bytes = file ? statSync(file).size : 0;
+  chatHistories.defer(chat.id, () =>
+    bytes ? loadHistory(abs, sessionId, { defaultAuthor: userName, bytes }) : [],
+  );
   startTail(chat);
   return chat;
 }
@@ -1581,8 +1614,7 @@ function hasToolResult(msg) {
 }
 
 function pushHistory(chatId, msg) {
-  if (!chatHistories.has(chatId)) chatHistories.set(chatId, []);
-  chatHistories.get(chatId).push(msg);
+  chatHistories.push(chatId, msg);
   if (msg.uuid) tails.get(chatId)?.seen.add(msg.uuid);
 }
 
@@ -1619,7 +1651,8 @@ function startTail(chat) {
     file,
     offset: statSync(file).size,
     restBuf: Buffer.alloc(0),
-    seen: new Set((chatHistories.get(chat.id) ?? []).map((m) => m.uuid).filter(Boolean)),
+    // peek: a history still on disk stays there, and tells us its uuids when it is read
+    seen: new Set((chatHistories.peek(chat.id) ?? []).map((m) => m.uuid).filter(Boolean)),
     ownTexts: [],
     listener: () => {
       try {
@@ -1670,6 +1703,7 @@ function drainTail(chatId, tail) {
     return;
   }
   if (size === tail.offset) return;
+  chatHistories.get(chatId); // the chat is talking: `seen` below needs what it said before
 
   const chunk = Buffer.alloc(Math.min(size - tail.offset, 8 * 1024 * 1024));
   const fd = openSync(tail.file, 'r');
@@ -3461,6 +3495,7 @@ const handlers = {
     });
     child.on('error', (e) => console.error('restart spawn failed:', e));
     child.unref();
+    if (child.pid) notePid(child.pid); // the watchdog must not take the gap between us for a dead host
     console.log(`restart: spawned pid ${child.pid}`);
     setTimeout(() => process.exit(0), 300);
   },

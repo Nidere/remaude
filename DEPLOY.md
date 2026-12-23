@@ -70,6 +70,11 @@ child of a shell dies with it, silently. The script hands the launch to the task
 The task runs through `scripts/start-host.vbs`, so no console window flashes on
 every check; each start the watchdog had to make is noted in `~/.remaude/watchdog.log`.
 
+A host that is still starting has no port open yet. It writes its pid to
+`~/.remaude/host.<port>.pid` first thing, and while that process is alive the
+watchdog leaves it alone for up to ten minutes instead of starting a second one
+beside it.
+
 The task runs at normal priority. A task registered before that setting existed is at
 the scheduler's default, below normal, where a busy build starves the host and every
 chat in it. This raises it in place (a task with a stored password asks for it again,
@@ -358,6 +363,7 @@ touch devices.
 # host
 ~/.remaude/server.log, server.err.log  (the run before: *.prev.log)
 ~/.remaude/watchdog.log                  (every time the scheduler found the host dead)
+~/.remaude/host.7699.pid                 (the host that is running, or still starting; the watchdog reads it)
 ~/.remaude/server-mode.log               (going headless: what it waited for, and whether it signed out)
 # relay
 ssh -i <pem> ubuntu@<ip> 'journalctl -u remaude-relay -n 50 --no-pager'
