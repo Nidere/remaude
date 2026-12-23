@@ -33,9 +33,11 @@ const asked = []; // { type, host }
 let holdParts = false; // the slow rows wait until the test lets them go
 let releaseParts = () => {};
 let sayPart = () => {};
+let sayRaw = () => {};
 const wss = new WebSocketServer({ server, path: '/ws' });
 wss.on('connection', (ws) => {
   const say = (o) => ws.send(JSON.stringify(o));
+  sayRaw = say;
   say({ type: 'hosts', hosts: Object.entries(HOSTS).map(([id, h]) => ({ id, name: h.name, own: true })) });
   for (const [id, h] of Object.entries(HOSTS)) {
     say({
@@ -229,7 +231,29 @@ holdParts = false;
 await page.click('#host-settings-cancel');
 await wait(100);
 
-// 10. the header's gear is the browser's own, and asks no computer anything
+// 10. an update ends in a restart with the panel open: once the computer is back,
+// the panel asks it again instead of saying "restarting" for ever
+await openSettingsOf(HOSTS['host-a'].name);
+await wait(300);
+const stateOf = (id) => ({ type: 'state', _host: id, hostPrompt: HOSTS[id].hostPrompt, projects: [] });
+const asks = () => asked.filter((a) => a.type === 'get_settings').length;
+const askedBefore = asks();
+sayRaw({ type: 'cli_update', _host: 'host-a', state: 'done', text: 'now 2.1.280 — restarting' });
+sayRaw({ type: 'server_restarting', _host: 'host-a' });
+sayRaw(stateOf('host-a')); // the old host's last words
+await wait(700);
+sayRaw(stateOf('host-b')); // somebody else's news
+await wait(150);
+if (asks() !== askedBefore) await fail('the panel asked again before that computer was back');
+sayRaw(stateOf('host-a'));
+await wait(300);
+const back = await rows();
+if (asks() !== askedBefore + 1 || !back.open || !back.cli.includes('up to date')) await fail(`after the restart the CLI row still says "${back.cli}"`);
+ok('after a restart the open panel asks again, and stops saying "restarting"');
+await page.click('#host-settings-cancel');
+await wait(100);
+
+// 11. the header's gear is the browser's own, and asks no computer anything
 const before = asked.length;
 await page.click('#settings-btn');
 await page.waitForFunction(`!document.getElementById('settings').hidden`, { timeout: 3000 }).catch(() => fail('the device settings did not open'));

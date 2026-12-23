@@ -357,6 +357,7 @@ const handlers = {
   },
 
   state({ projects, guest, me, hostPrompt, profiles, defaultProfile, _host }) {
+    settingsAfterRestart(_host);
     hostStates.set(hostKey(_host), {
       projects,
       guest: Boolean(guest),
@@ -791,8 +792,9 @@ const handlers = {
     if (!$('share-panel').hidden) renderShares(emails);
   },
 
-  server_restarting() {
+  server_restarting({ _host } = {}) {
     $('conn-dot').classList.remove('on');
+    restarting.set(hostKey(_host), Date.now());
   },
 
   settings({ userName, projectsRoot, permJudge, relay, claudeAuth, profiles, profile, defaultProfile, serverMode, cli, pending, _host }) {
@@ -3840,6 +3842,19 @@ $('effort-select').addEventListener('change', function () {
 // header's ⚙ keeps is what belongs to the browser instead.
 
 let settingsHost = null;
+
+// A computer that said it is restarting, and when. An update leaves the panel open
+// on "restarting", and nothing used to tell it that the restart was over: the line
+// stayed for good and read as a hang. The first state from the new host is the sign.
+const restarting = new Map(); // host -> when it said so
+const LAST_WORDS_MS = 600; // the old host lives 300 ms more, and may still send a state
+
+function settingsAfterRestart(_host) {
+  const host = hostKey(_host);
+  if (!restarting.has(host) || Date.now() - restarting.get(host) < LAST_WORDS_MS) return;
+  restarting.delete(host);
+  if (!$('host-settings').hidden && settingsHost === host) sendTo(host, { type: 'get_settings', profile: authProfile });
+}
 const settingsTarget = () => settingsHost ?? ownHostId();
 
 /** The panel is filled by that host's answer, so opening it is asking. */
