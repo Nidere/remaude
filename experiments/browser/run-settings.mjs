@@ -65,7 +65,7 @@ wss.on('connection', (ws) => {
       // host-b is from before the answer came in parts, and must go on working
       if (host === 'host-b') return say({ ...known, ...slow });
       const profile = m.profile ?? 'personal';
-      say({ ...known, profiles: ['personal', 'work'], defaultProfile: 'personal', profile, pending: Object.keys(slow) });
+      say({ ...known, profiles: ['personal', 'work'], defaultProfile: 'personal', profile, subagentCleanup: false, pending: [...Object.keys(slow), 'subagents'] });
       releaseParts = () => {
         for (const [part, value] of Object.entries(slow)) say({ type: 'settings_part', _host: host, part, value, profile });
       };
@@ -253,7 +253,55 @@ ok('after a restart the open panel asks again, and stops saying "restarting"');
 await page.click('#host-settings-cancel');
 await wait(100);
 
-// 11. the header's gear is the browser's own, and asks no computer anything
+// 11. old subagent transcripts: the numbers, a button that asks first, and a daily
+// run that is off until switched on
+await openSettingsOf(HOSTS['host-b'].name);
+await wait(200);
+if (await page.evaluate(`!document.getElementById('subagents-block').hidden`)) await fail('a host that knows nothing of the cleanup was offered it');
+await page.click('#host-settings-cancel');
+await wait(100);
+await openSettingsOf(HOSTS['host-a'].name);
+await wait(200);
+const sub = () =>
+  page.evaluate(`(() => ({
+    line: document.getElementById('subagents-status').textContent,
+    off: document.getElementById('subagents-clean').disabled,
+    daily: document.getElementById('set-subagents-daily').checked,
+    waits: document.getElementById('subagents-backup').textContent,
+    label: document.getElementById('subagents-daily-text').textContent,
+  }))()`);
+const counting = await sub();
+if (!counting.off || counting.daily || !counting.line.includes('counting')) await fail(`before the numbers: ${JSON.stringify(counting)}`);
+const space = { total: 7 * 1024 ** 3, files: 4555, freeable: 3.75 * 1024 ** 3, days: 30, running: false, backup: { lastOk: Date.now() - 5 * 86400e3, good: false } };
+sayPart({ part: 'subagents', value: space });
+await wait(150);
+const counted = await sub();
+if (counted.off || !counted.line.includes('7.0 GB') || !counted.line.includes('3.8 GB') || !counted.label.includes('30 days')) await fail(`the numbers: ${JSON.stringify(counted)}`);
+if (process.env.SHOT) await (await page.$('#host-settings .settings-box')).screenshot({ path: process.env.SHOT });
+const cleanups = () => asked.filter((a) => a.type === 'clean_subagents');
+let question = '';
+page.once('dialog', (d) => ((question = d.message()), d.dismiss()));
+await page.click('#subagents-clean');
+await wait(150);
+if (!question.includes('4555') || !question.includes('no good backup')) await fail(`it asked: "${question}"`);
+if (cleanups().length) await fail('"no" was taken for "yes"');
+page.once('dialog', (d) => d.accept());
+await page.click('#subagents-clean');
+await wait(150);
+if (cleanups().length !== 1 || cleanups()[0].host !== 'host-a') await fail('the cleanup did not reach that computer once');
+if (!(await sub()).off) await fail('it could be pressed again while running');
+sayPart({ part: 'subagents', value: { ...space, total: 3.3 * 1024 ** 3, files: 0, freeable: 0, done: { trimmed: 4143, freed: 3.6 * 1024 ** 3, errors: 0 } } });
+await wait(150);
+const cleaned = await sub();
+if (!cleaned.off || !cleaned.line.includes('nothing to clean up') || !cleaned.line.includes('freed 3.6 GB')) await fail(`afterwards: ${JSON.stringify(cleaned)}`);
+await page.click('#set-subagents-daily');
+if (!(await sub()).waits) await fail('the daily run was switched on without a word about the missing backup');
+await page.click('#host-settings-save');
+await wait(150);
+if (asked.filter((a) => a.type === 'set_settings').pop().body.subagentCleanup !== true) await fail('the switch was not saved');
+ok('old subagent transcripts are counted, cut only after a yes, and daily only when switched on');
+
+// 12. the header's gear is the browser's own, and asks no computer anything
 const before = asked.length;
 await page.click('#settings-btn');
 await page.waitForFunction(`!document.getElementById('settings').hidden`, { timeout: 3000 }).catch(() => fail('the device settings did not open'));

@@ -97,14 +97,30 @@ if ($Install) {
   Write-Host "scheduled: it runs every day at 04:30"
 }
 
-Ensure-Bucket
+# The host reads this log before it cuts anything that only the backup would still
+# hold, so "ok" has to mean it: a native program that fails does not stop the script.
+function Write-Outcome($text) {
+  $stamp = (Get-Date).ToUniversalTime().ToString('u')
+  "$stamp $text" | Add-Content (Join-Path $state 'backup.log')
+}
+function Assert-Aws($what) {
+  if ($LASTEXITCODE -ne 0) { throw "$what failed, aws exit code $LASTEXITCODE" }
+}
+
 $started = Get-Date
-aws s3 sync $transcripts "s3://$Bucket/claude-projects" --only-show-errors
-aws s3 sync $state "s3://$Bucket/remaude" @stateExcludes --only-show-errors
+try {
+  Ensure-Bucket
+  aws s3 sync $transcripts "s3://$Bucket/claude-projects" --only-show-errors
+  Assert-Aws 'transcripts'
+  aws s3 sync $state "s3://$Bucket/remaude" @stateExcludes --only-show-errors
+  Assert-Aws 'remaude state'
+} catch {
+  Write-Outcome "FAILED $($_.Exception.Message -replace '\s+', ' ')"
+  throw
+}
 
 $size = (aws s3 ls "s3://$Bucket" --recursive --summarize | Select-String 'Total Size:') -replace '.*:\s*', ''
 $took = [int]((Get-Date) - $started).TotalSeconds
 $megabytes = [int]([double]$size / 1MB)
 Write-Host "backed up to s3://$Bucket in ${took}s -- $megabytes MB there now"
-$stamp = (Get-Date).ToString('u')
-"$stamp ok ${took}s ${megabytes}MB" | Add-Content (Join-Path $state 'backup.log')
+Write-Outcome "ok ${took}s ${megabytes}MB"

@@ -201,6 +201,13 @@
           <button id="pair-btn">Approve</button>
         </div>
       </div>
+      <!-- Nearly all of what long sessions weigh, and nobody reads it after a month. -->
+      <div id="subagents-block" hidden>
+        <div id="subagents-status"></div>
+        <button id="subagents-clean" title="Old subagent transcripts are cut down to the task and the final answer. The chats themselves are not touched.">Clean up now</button>
+        <label id="subagents-daily-label"><input id="set-subagents-daily" type="checkbox" /><span id="subagents-daily-text">Clean up daily</span></label>
+        <div id="subagents-backup"></div>
+      </div>
       <!-- Which Claude Code every session on this machine is. A new model can be
            held back by an old one, so the version is shown whether or not there
            is anything to do about it. -->

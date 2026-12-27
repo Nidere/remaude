@@ -3,7 +3,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { trimSubagents } from '../src/host/trim-subagents.js';
+import { measureSubagents, trimSubagents } from '../src/host/trim-subagents.js';
 
 let failed = 0;
 const eq = (got, want, name) => {
@@ -73,6 +73,20 @@ writeFileSync(old, readFileSync(old, 'utf-8') + entry('user', 'u9', 'a2', 'ещ�
 utimesSync(old, OLD, OLD);
 eq((await trimSubagents({ root, write: true })).trimmed, 1, 'a resumed transcript is cut again');
 eq(JSON.parse(readFileSync(old, 'utf-8').trim().split('\n')[1]).message.content[0].text, 'новый итог', 'with its newer answer');
+
+// what a run settled is neither read nor promised again, until the file changes
+const first = await measureSubagents({ root });
+eq(first.files > 0 && first.total > first.freeable, true, 'old files are promised, fresh ones only weighed');
+const { settled } = await trimSubagents({ root, write: true });
+const left = await measureSubagents({ root, settled });
+eq([left.files, left.freeable, left.total], [0, 0, first.total], 'nothing is promised after a cleanup');
+eq((await trimSubagents({ root, write: true, settled })).skipped['settled before'], Object.keys(settled).length, 'nor read again');
+writeFileSync(old, talk());
+utimesSync(old, OLD, OLD);
+eq((await measureSubagents({ root, settled })).files, 1, 'a file that changed counts again');
+const cut = await trimSubagents({ root, write: true, settled });
+eq([cut.trimmed, (await measureSubagents({ root, settled: cut.settled })).files], [1, 0], 'and a fresh cut settles it');
+eq((await measureSubagents({ root, days: 0 })).files, 0, '0 days promises nothing');
 
 rmSync(root, { recursive: true });
 console.log(failed ? `${failed} failed` : 'ok');

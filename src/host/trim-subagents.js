@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const DAY = 86_400_000;
+const PROJECTS = join(homedir(), '.claude', 'projects');
 // opens the first line of a file already done
 const MARK = '{"remaudeTrimmed":';
 
@@ -74,19 +75,27 @@ export function shorten(text, now = Date.now(), cutoff = Infinity) {
   return { text: `${JSON.stringify(first)}\n${JSON.stringify(answer)}\n` };
 }
 
-async function trimOne(file, { cutoff, now, write }) {
+// A file is the same as last time while its size and date are. Whole milliseconds:
+// copying a date from one file to another loses the fraction.
+const stampOf = (st) => `${st.size}:${Math.trunc(st.mtimeMs)}`;
+
+async function trimOne(file, { cutoff, now, write, settled }) {
   const before = await stat(file);
   if (before.mtimeMs > cutoff) return { skip: 'recent' };
+  const stamp = stampOf(before);
+  if (settled[file] === stamp) return { skip: 'settled before', stamp };
   const short = shorten(await readFile(file, 'utf-8'), now, cutoff);
-  if (short.skip) return short;
+  if (short.skip) return { ...short, stamp };
   const size = Buffer.byteLength(short.text);
-  if (size >= before.size) return { skip: 'nothing to gain' };
+  if (size >= before.size) return { skip: 'nothing to gain', stamp };
+  let cut;
   if (write) {
     const tmp = `${file}.trim-tmp`;
     try {
       await writeFile(tmp, short.text);
       // the old date stays: the file is no fresher for having been cut
       await utimes(tmp, before.atime, before.mtime);
+      cut = stampOf(await stat(tmp));
       const after = await stat(file);
       if (after.mtimeMs !== before.mtimeMs || after.size !== before.size) {
         await unlink(tmp);
@@ -98,28 +107,54 @@ async function trimOne(file, { cutoff, now, write }) {
       throw e;
     }
   }
-  return { before: before.size, after: size };
+  return { before: before.size, after: size, stamp: cut };
+}
+
+/**
+ * What the transcripts weigh and how much of it a cleanup would free, from sizes
+ * and dates alone. An upper bound until the first cleanup; after it, `settled`
+ * (see below) leaves out what is already cut and what cannot be.
+ */
+export async function measureSubagents({ root = PROJECTS, days = 30, now = Date.now(), settled = {} } = {}) {
+  const sum = { total: 0, files: 0, freeable: 0 };
+  const queue = await allAgentFiles(root);
+  const cutoff = now - days * DAY;
+  const worker = async () => {
+    for (let file; (file = queue.pop()); ) {
+      const st = await stat(file).catch(() => null); // it may be gone by now
+      if (!st) continue;
+      sum.total += st.size;
+      if (!(days > 0) || st.mtimeMs > cutoff || settled[file] === stampOf(st)) continue;
+      sum.files++;
+      sum.freeable += st.size;
+    }
+  };
+  await Promise.all(Array.from({ length: 16 }, worker));
+  return sum;
 }
 
 /**
  * Goes over every project. `days` of 0 (or anything not a positive number) does
- * nothing; without `write` it only counts.
+ * nothing; without `write` it only counts. `settled` is what the previous run
+ * returned under that name: files with nothing left to cut, not read again.
  */
 export async function trimSubagents({
-  root = join(homedir(), '.claude', 'projects'),
+  root = PROJECTS,
   days = 30,
   write = false,
   now = Date.now(),
   parallel = 2,
+  settled = {},
 } = {}) {
-  const sum = { files: 0, trimmed: 0, before: 0, after: 0, skipped: {}, errors: [] };
+  const sum = { files: 0, trimmed: 0, before: 0, after: 0, skipped: {}, errors: [], settled: {} };
   if (!(days > 0)) return sum;
   const queue = await allAgentFiles(root);
   sum.files = queue.length;
   const worker = async () => {
     for (let file; (file = queue.pop()); ) {
       try {
-        const r = await trimOne(file, { cutoff: now - days * DAY, now, write });
+        const r = await trimOne(file, { cutoff: now - days * DAY, now, write, settled });
+        if (r.stamp) sum.settled[file] = r.stamp;
         if (r.skip) sum.skipped[r.skip] = (sum.skipped[r.skip] ?? 0) + 1;
         else {
           sum.trimmed++;

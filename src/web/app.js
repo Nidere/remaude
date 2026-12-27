@@ -820,7 +820,7 @@ const handlers = {
     restarting.set(hostKey(_host), Date.now());
   },
 
-  settings({ userName, projectsRoot, permJudge, relay, claudeAuth, profiles, profile, defaultProfile, serverMode, cli, pending, _host }) {
+  settings({ userName, projectsRoot, permJudge, subagentCleanup, relay, claudeAuth, profiles, profile, defaultProfile, serverMode, cli, pending, _host }) {
     const opening = $('host-settings').hidden || settingsHost !== hostKey(_host);
     // these belong to the computer that answered, not to the app: with several
     // hosts connected, saving them anywhere else configures a stranger
@@ -832,6 +832,8 @@ const handlers = {
     // an older host does not know the setting: the row would be a switch wired to nothing
     $('perm-judge-label').hidden = permJudge === undefined;
     $('set-perm-judge').checked = permJudge !== false;
+    $('subagents-block').hidden = subagentCleanup === undefined;
+    $('set-subagents-daily').checked = subagentCleanup === true;
     // Switching accounts asks the host all over again, and the answer comes back
     // here — into a panel that is already open and may have half an instruction
     // typed into it. Only an opening refills the text.
@@ -847,6 +849,7 @@ const handlers = {
     else if (opening) renderServerMode({ ready: false, reason: 'checking…', checking: true });
     if (!awaited('cli')) renderCli(cli);
     else if (opening) renderCli({ checking: true });
+    if (opening) renderSubagents(null);
     $('host-settings').hidden = false;
   },
 
@@ -855,6 +858,7 @@ const handlers = {
     if (part === 'claudeAuth' && profile === authProfile) renderClaudeAuth(value);
     else if (part === 'serverMode') renderServerMode(value);
     else if (part === 'cli') renderCli(value);
+    else if (part === 'subagents') renderSubagents(value ?? { failed: true });
   },
 
   cli_update({ state, text }) {
@@ -4291,6 +4295,7 @@ $('host-settings-save').onclick = () => {
     userName: $('set-username').value.trim(),
     projectsRoot: $('set-root').value.trim(),
     ...($('perm-judge-label').hidden ? {} : { permJudge: $('set-perm-judge').checked }),
+    ...($('subagents-block').hidden ? {} : { subagentCleanup: $('set-subagents-daily').checked }),
   });
   // the instructions live on the same Save, and are only sent when they changed
   const text = $('set-prompt').value;
@@ -4463,6 +4468,60 @@ $('cli-update').onclick = () => {
   // no confirmation either: it ends in the restart above, which costs nothing.
   // The panel stays open — the install takes a while and says so on its own line.
   sendTo(settingsTarget(), { type: 'update_cli' });
+};
+
+// What old subagent transcripts weigh on that computer, and the button that cuts
+// them down to the task and the answer. null while the host is still counting.
+let subagentSpace = null;
+
+const diskSize = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`);
+
+function renderSubagents(state) {
+  const line = $('subagents-status');
+  const button = $('subagents-clean');
+  subagentSpace = state;
+  button.textContent = state?.running ? 'Cleaning up…' : 'Clean up now';
+  button.disabled = !state?.files || state.running;
+  line.className = '';
+  if (!state) line.textContent = 'Subagent transcripts: counting…';
+  else if (state.failed) line.textContent = 'Subagent transcripts: could not be measured';
+  else {
+    const free = state.files ? `up to ${diskSize(state.freeable)} can be freed` : 'nothing to clean up';
+    line.textContent = `Subagent transcripts: ${diskSize(state.total)} · ${free}`;
+  }
+  if (state?.done?.error) {
+    line.className = 'warn';
+    line.textContent = `Cleanup failed: ${state.done.error}`;
+  } else if (state?.done) {
+    line.className = state.done.errors ? 'warn' : 'ok';
+    line.textContent += ` · freed ${diskSize(state.done.freed)}`;
+    if (state.done.errors) line.textContent += `, ${state.done.errors} files could not be cut`;
+  }
+  $('subagents-daily-text').textContent = state?.days > 0 ? `Clean up daily (older than ${state.days} days)` : 'Clean up daily';
+  renderSubagentsBackup();
+}
+
+function renderSubagentsBackup() {
+  const waiting = $('set-subagents-daily').checked && subagentSpace?.backup && !subagentSpace.backup.good;
+  $('subagents-backup').textContent = waiting ? 'The daily cleanup waits: there is no good backup from the last two days.' : '';
+}
+
+$('set-subagents-daily').onchange = renderSubagentsBackup;
+
+$('subagents-clean').onclick = () => {
+  const { files, freeable, days, backup } = subagentSpace;
+  const last = backup.lastOk ? new Date(backup.lastOk).toLocaleString() : 'never';
+  const safety = backup.good
+    ? `Last good backup: ${last}.`
+    : `⚠ There is no good backup from the last two days (last one: ${last}). What is cut may be gone for good.`;
+  if (
+    !confirm(
+      `Clean up ${files} subagent transcripts older than ${days} days, up to ${diskSize(freeable)}?\n\nThe task and the final answer of each stay; the work in between is erased. The chats themselves are not touched.\n\n${safety}`
+    )
+  )
+    return;
+  sendTo(settingsTarget(), { type: 'clean_subagents' });
+  renderSubagents({ ...subagentSpace, done: null, running: true });
 };
 
 // Server mode: the host restarts outside the desktop session and the session ends,

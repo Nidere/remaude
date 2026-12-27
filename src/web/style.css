@@ -1015,6 +1015,17 @@ body.guest .project-actions.guest-ok { display: flex !important; }
 #notify-status.ok { color: var(--green); }
 #notify-status.warn { color: var(--yellow); }
 
+#subagents-block { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+#subagents-block[hidden] { display: none; }
+#subagents-status,
+#subagents-backup { font-size: 12px; line-height: 1.4; color: var(--dim); margin: 0 2px 6px; }
+#subagents-backup:empty { display: none; }
+#subagents-status.ok { color: var(--green); }
+#subagents-status.warn,
+#subagents-backup { color: var(--yellow); }
+#subagents-clean:enabled:hover { border-color: var(--red); color: var(--red); }
+#subagents-clean:disabled { opacity: 0.5; cursor: default; }
+
 /* the CLI row sits above the two restart buttons, and reads as their heading */
 #cli-block { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
 #cli-block[hidden] { display: none; }
@@ -1025,6 +1036,7 @@ body.guest .project-actions.guest-ok { display: flex !important; }
 #cli-update:enabled:hover { border-color: var(--green); color: var(--green); }
 #cli-update:disabled { opacity: 0.5; cursor: default; }
 
+#subagents-clean,
 #cli-update,
 #restart-server,
 #server-mode {
@@ -1976,6 +1988,7 @@ body > .dl-progress {
 
 /* "keep the screen awake", "automatic check": checkbox rows, not full-width settings fields */
 #wake-label,
+#subagents-daily-label,
 #perm-judge-label {
   display: flex;
   align-items: center;
@@ -1985,6 +1998,7 @@ body > .dl-progress {
   margin: 12px 0 10px;
 }
 #wake-label input,
+#subagents-daily-label input,
 #perm-judge-label input { display: inline-block; width: auto; margin: 0; }
 /* the id beats the plain [hidden] rule — restate it, or hiding does nothing */
 #wake-label[hidden],

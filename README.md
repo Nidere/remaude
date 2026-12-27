@@ -92,6 +92,9 @@ Working software, in daily use. To run your own instance, see [DEPLOY.md](DEPLOY
   HTML in a sandboxed frame, fed by a command the host runs after the owner
   allows it. See [docs/extensions.md](docs/extensions.md).
 - Daily backups of transcripts and host state to S3 (see below).
+- **Old subagent transcripts**, most of what long sessions weigh, can be cut to the
+  task and the final answer: a button in the computer's settings, or daily if
+  switched on there (off by default; `subagentDays` in `host.json`, 30).
 
 ## How it works
 
@@ -172,6 +175,11 @@ powershell -ExecutionPolicy Bypass -File scripts\backup.ps1 -Restore   # onto a 
 
 They go to a private, encrypted, versioned bucket `s3://remaude-backup-<aws-account>`;
 the relay's ssh key, the OAuth secret and logs stay behind.
+
+Each run leaves a line in `~/.remaude/backup.log`, `ok` or `FAILED`. The daily
+cleanup of subagent transcripts waits while there is no `ok` from the last two
+days. A transcript it cut stays whole in the bucket as an old version for 30 days;
+`-Restore` does not bring old versions back.
 
 ## Not there yet
 

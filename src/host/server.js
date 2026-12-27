@@ -50,6 +50,8 @@ import { withSenderMark } from './sender-mark.js';
 import { AgentRows } from './agent-rows.js';
 import { agentNoticeText } from './agent-notice.js';
 import { judgePermission } from './perm-judge.js';
+import { measureSubagents, trimSubagents } from './trim-subagents.js';
+import { backupStatus } from './backup-status.js';
 import {
   sidecarPath,
   isSidecarPath,
@@ -2140,6 +2142,60 @@ async function claudeAuthStatus(profile) {
   return st ? { loggedIn: st.loggedIn, email: st.email, subscriptionType: st.subscriptionType } : null;
 }
 
+// ---------- old subagent transcripts (see trim-subagents.js) ----------
+// subagentCleanup in host.json turns the daily run on, subagentDays is the age.
+
+const CLEANUP_PATH = join(dirname(CONFIG_PATH), 'subagent-cleanup.json'); // {at, trimmed, freed, settled}
+const BACKUP_LOG = join(homedir(), '.remaude', 'backup.log'); // where backup.ps1 writes, whatever our config is
+const subagentDays = () => config.subagentDays ?? 30;
+let subagentCleaning = false;
+let cleanupPutOff = false; // said once in the log, not every hour
+
+async function lastCleanup() {
+  try {
+    return JSON.parse(await readFile(CLEANUP_PATH, 'utf-8'));
+  } catch {
+    return {};
+  }
+}
+
+async function subagentStatus() {
+  const { settled } = await lastCleanup();
+  const [space, backup] = await Promise.all([measureSubagents({ days: subagentDays(), settled }), backupStatus(BACKUP_LOG)]);
+  return { ...space, days: subagentDays(), backup, running: subagentCleaning };
+}
+
+async function cleanSubagents() {
+  if (subagentCleaning) throw new Error('a cleanup is already running');
+  subagentCleaning = true;
+  try {
+    const { settled } = await lastCleanup();
+    const r = await trimSubagents({ days: subagentDays(), settled, write: true });
+    const freed = r.before - r.after;
+    await writeFile(CLEANUP_PATH, JSON.stringify({ at: Date.now(), trimmed: r.trimmed, freed, settled: r.settled }));
+    console.log(`subagent transcripts: ${r.trimmed} cut, ${(freed / 1048576).toFixed(1)} MB freed, ${r.errors.length} errors`);
+    for (const e of r.errors.slice(0, 5)) console.error(`subagent transcripts: ${e}`);
+    return { trimmed: r.trimmed, freed, errors: r.errors.length };
+  } finally {
+    subagentCleaning = false;
+  }
+}
+
+// The day is counted from the last run on disk, so restarts neither repeat nor
+// postpone it. What is cut survives only in the backup, hence no backup, no run.
+setInterval(async () => {
+  if (config.subagentCleanup !== true || !(subagentDays() > 0) || subagentCleaning) return;
+  try {
+    if (Date.now() - ((await lastCleanup()).at ?? 0) < 86_400_000) return;
+    const { good } = await backupStatus(BACKUP_LOG);
+    if (!good && !cleanupPutOff) console.log('subagent transcripts: cleanup put off, there is no good backup from the last two days');
+    cleanupPutOff = !good;
+    if (good) await cleanSubagents();
+  } catch (e) {
+    console.error(`subagent transcripts: ${e.message}`);
+  }
+}, 3600_000).unref();
+
 // ---------- server mode: the machine keeps answering with nobody logged into it ----------
 
 const HOST_TASK = 'remaude host'; // the Task Scheduler entry that owns the host on Windows
@@ -3416,6 +3472,7 @@ const handlers = {
       userName,
       projectsRoot,
       permJudge: permJudgeOn(),
+      subagentCleanup: config.subagentCleanup === true,
       relay: {
         paired: Boolean(config.relay?.token),
         connected: relayLink?.connected ?? false,
@@ -3424,7 +3481,7 @@ const handlers = {
       profiles: allProfiles(),
       defaultProfile: defaultProfileName(),
       profile,
-      pending: ['claudeAuth', 'serverMode', 'cli'],
+      pending: ['claudeAuth', 'serverMode', 'cli', 'subagents'],
     });
     const part = (name, asking) =>
       asking
@@ -3436,6 +3493,18 @@ const handlers = {
     part('claudeAuth', claudeAuthStatus(profile));
     part('serverMode', serverModeStatus());
     part('cli', cliStatus());
+    part('subagents', subagentStatus());
+  },
+
+  /** The button beside the numbers; the browser has asked "sure?" already. */
+  async clean_subagents(ws) {
+    let done;
+    try {
+      done = await cleanSubagents();
+    } catch (e) {
+      done = { error: e.message };
+    }
+    send(ws, { type: 'settings_part', part: 'subagents', value: { ...(await subagentStatus()), done } });
   },
 
   /**
@@ -3517,10 +3586,13 @@ const handlers = {
     relayLink.approveDevice(code);
   },
 
-  set_settings(ws, { userName: newName, projectsRoot: newRoot, permJudge }) {
+  set_settings(ws, { userName: newName, projectsRoot: newRoot, permJudge, subagentCleanup }) {
     // on is the default, so only "off" is worth writing down
     if (permJudge === true) delete config.permJudge;
     if (permJudge === false) config.permJudge = false;
+    // and here off is
+    if (subagentCleanup === true) config.subagentCleanup = true;
+    if (subagentCleanup === false) delete config.subagentCleanup;
     if (newName) {
       userName = newName;
       config.userName = newName;
