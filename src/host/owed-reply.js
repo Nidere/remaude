@@ -19,6 +19,13 @@
  * back. So a turn that ends on such a forced reply is followed by a nudge from
  * the host, which the feed never shows.
  *
+ * An answer does not always arrive as text. Since Opus 5.5 a line written to the
+ * user just before a tool call often comes as a thinking block with words in it,
+ * while real reasoning comes as an empty one (2026-12-27: 6784 such blocks in
+ * sixty chats, none of the ones read was reasoning). The feed shows those lines,
+ * so here they count as an answer. Before it did, a model answered that way
+ * twice, was refused both times, and the user saw only tool calls.
+ *
  * The nudge must not read as a yes. The first one said "do not wait for the
  * user", and a model that had just proposed a design and asked for approval
  * took it as approval. Nor should the block itself be news to the user: models
@@ -26,8 +33,10 @@
  * It is routine, and both texts say so.
  */
 
-// After this many refusals the calls go through anyway: whatever the model is
+// After this many refused responses the calls go through anyway: whatever the model is
 // doing by then, refusing it forever would turn a missed reply into a hung chat.
+// Responses, not calls: three calls sent side by side used to spend the whole
+// allowance before the model had read the first refusal.
 const MAX_REFUSALS = 3;
 
 export const OWED_REPLY_REASON =
@@ -60,6 +69,8 @@ export class OwedReply {
   #turnOpen = false;
   #owed = false;
   #refusals = 0;
+  #response = null; // id of the main-thread response being streamed
+  #refusedResponse = null; // the last one counted as refused
   #forcedReply = false; // the last thing said was a reply the refusals pulled out
   #stalled = false;
 
@@ -77,6 +88,7 @@ export class OwedReply {
       this.reset();
       this.#stalled = stalled;
     } else if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
+      this.#response = msg.message?.id ?? null;
       if (this.#owed && saysSomething(msg)) {
         this.#owed = false;
         this.#forcedReply = this.#refusals > 0;
@@ -97,6 +109,8 @@ export class OwedReply {
     this.#turnOpen = false;
     this.#owed = false;
     this.#refusals = 0;
+    this.#response = null;
+    this.#refusedResponse = null;
     this.#forcedReply = false;
     this.#stalled = false;
   }
@@ -104,7 +118,9 @@ export class OwedReply {
   /** The reason to refuse a main-thread tool call, or null to let it through. */
   refusal() {
     if (!this.#owed) return null;
-    if (++this.#refusals > MAX_REFUSALS) {
+    const sameResponse = this.#response !== null && this.#response === this.#refusedResponse;
+    this.#refusedResponse = this.#response;
+    if (!sameResponse && ++this.#refusals > MAX_REFUSALS) {
       this.#owed = false;
       return null;
     }
@@ -123,5 +139,5 @@ function callsTool(msg) {
 
 function saysSomething(msg) {
   const content = msg.message?.content;
-  return Array.isArray(content) && content.some((b) => b.type === 'text' && b.text?.trim());
+  return Array.isArray(content) && content.some((b) => (b.type === 'text' && b.text?.trim()) || (b.type === 'thinking' && b.thinking?.trim()));
 }

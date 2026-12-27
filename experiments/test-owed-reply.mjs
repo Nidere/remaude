@@ -20,7 +20,7 @@ const said = (text, parent = null) => ({
   parent_tool_use_id: parent,
   message: { content: [{ type: 'text', text }] },
 });
-const thought = { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'thinking', thinking: 'noted' }] } };
+const thought = { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'thinking', thinking: '' }] } };
 const toolUse = { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', name: 'Bash' }] } };
 
 let o = new OwedReply();
@@ -53,6 +53,25 @@ o.observe(started);
 eq([o.refusal(), o.refusal(), o.refusal()].every(Boolean), true, 'refused three times');
 eq(o.refusal(), null, 'then let through');
 eq(o.refusal(), null, 'and not refused again');
+
+// calls sent side by side in one response are one refusal
+const call = (id) => ({ type: 'assistant', parent_tool_use_id: null, message: { id, content: [{ type: 'tool_use', name: 'Bash' }] } });
+o = new OwedReply();
+o.observe(started);
+o.observe(started);
+for (const id of ['a', 'b', 'c']) {
+  o.observe(call(id));
+  eq([o.refusal(), o.refusal(), o.refusal()].every(Boolean), true, `every call of response ${id} is refused`);
+}
+o.observe(call('d'));
+eq(o.refusal(), null, 'the fourth response is let through');
+
+// a line to the user may come as a thinking block with words in it
+o = new OwedReply();
+o.observe(started);
+o.observe(started);
+o.observe({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'thinking', thinking: 'Yes, checking now.\n\n' }] } });
+eq(o.refusal(), null, 'a thinking block with words settles it');
 
 o = new OwedReply();
 o.observe(started);

@@ -1177,6 +1177,9 @@ body.guest .project-actions.guest-ok { display: flex !important; }
   font-size: 12.5px;
 }
 
+/* a remark between tool calls that came marked as thinking — said, but in passing */
+.msg-assistant.aside { color: var(--dim); }
+
 .msg-author {
   font-size: 10px;
   font-weight: 600;

@@ -14,8 +14,8 @@ function textOf(msg) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
-    .filter((b) => b.type === 'text')
-    .map((b) => b.text)
+    // a thinking block with words in it is a remark to the reader (see owed-reply.js)
+    .map((b) => (b.type === 'text' ? b.text : b.type === 'thinking' && b.thinking?.trim() ? `${b.thinking.trim()}\n\n` : ''))
     .join('')
     .trim();
 }

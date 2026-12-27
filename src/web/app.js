@@ -1210,6 +1210,13 @@ function renderSdkMessage(chatId, msg, fromCache = false) {
           chatThreads.decorate(chatId, node, msg.uuid);
         }
         chat.feedEl.append(node);
+      } else if (block.type === 'thinking' && block.thinking?.trim()) {
+        // Real reasoning arrives empty. What has words in it is the line the
+        // model wrote to the reader between two tool calls (see owed-reply.js).
+        const node = el('div', 'msg msg-assistant md-body aside', '');
+        node.innerHTML = mdToHtml(block.thinking.trim());
+        node.append(el('span', 'msg-time', fmtTime(msg.timestamp)));
+        chat.feedEl.append(node);
       } else if (block.type === 'tool_use') {
         // even with tools hidden, something has to say the work is moving
         chat.activity = toolSummary(block);

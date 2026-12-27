@@ -3688,7 +3688,7 @@ function isSaidInFeed(msg) {
   if (msg.parent_tool_use_id || (msg.type !== 'user' && msg.type !== 'assistant')) return false;
   const content = msg.message?.content;
   if (typeof content === 'string') return Boolean(content.trim());
-  return (content ?? []).some((b) => b.type === 'text' && b.text?.trim());
+  return (content ?? []).some((b) => (b.type === 'text' && b.text?.trim()) || (b.type === 'thinking' && b.thinking?.trim()));
 }
 
 /**
@@ -3702,7 +3702,7 @@ function withoutTools(msg) {
   const content = msg.message?.content;
   if (!Array.isArray(content) || !content.some((b) => TOOL_BLOCKS.has(b.type))) return msg;
   const kept = content.filter((b) => !TOOL_BLOCKS.has(b.type));
-  if (!kept.some((b) => b.type === 'text' || b.type === 'image')) return null;
+  if (!kept.some((b) => b.type === 'text' || b.type === 'image' || (b.type === 'thinking' && b.thinking?.trim()))) return null;
   return { ...msg, message: { ...msg.message, content: kept } };
 }
 
