@@ -568,13 +568,36 @@ const handlers = {
     searchAppending = false;
   },
 
-  attachments({ chatId, images, imagesTotal, docs, files, offset }) {
+  /** Lists and pictures come apart: the lists at once, the pictures when they are found. An older host sends both together. */
+  attachments({ chatId, scope, images, imagesTotal, docs, files, folders, offset }) {
     if (chatId !== activeChatId) return;
-    attState.images = offset ? [...attState.images, ...images] : images;
-    if (!offset) attState.docs = docs ?? [];
-    if (!offset) attState.files = files ?? [];
-    attState.total = imagesTotal;
-    renderAttachments2();
+    if (scope && scope !== seg('att-scope')) return; // the answer to a question no longer asked
+    if (images) {
+      attState.images = offset ? [...attState.images, ...images] : images;
+      attState.total = imagesTotal;
+      attState.waiting = false;
+    }
+    if (!offset && docs) {
+      attState.docs = docs;
+      attState.files = files ?? [];
+      attState.folders = folders ?? [];
+      // folders standing open are asked for again: what is inside may have changed too
+      for (const key of attState.open) requestFolder(key);
+    }
+    // a list arriving is no reason to redraw a grid of pictures somebody is looking at
+    if (images || attState.tab !== 'images') renderAttachments2();
+  },
+
+  attachments_folder({ chatId, scope, kind, folder, items }) {
+    if (chatId !== activeChatId || scope !== seg('att-scope')) return;
+    attState.inside.set(`${kind}/${folder}`, items);
+    if (attState.tab === kind) renderAttachments2();
+  },
+
+  /** Something in a project's .remaude/ came, went or changed. */
+  inbox_changed({ projectPath, _host }) {
+    if ($('attachments-panel').hidden || !activeChatId || hostKey(_host) !== chatHostId(activeChatId)) return;
+    refreshInbox();
   },
 
   tool_result_data({ chatId, toolUseId, block }) {
@@ -703,7 +726,7 @@ const handlers = {
   },
 
   artifact_added({ artifact }) {
-    if (!$('attachments-panel').hidden) requestAttachments(0);
+    if (!$('attachments-panel').hidden) refreshInbox();
   },
 
   dir_listing(msg) {
@@ -2029,7 +2052,17 @@ function renderExplorer({ projectPath, path, parent, entries }) {
 
 // ---------- attachments: gallery and document inbox ----------
 
-let attState = { tab: 'images', images: [], docs: [], files: [], total: 0, offset: 0 };
+let attState = {
+  tab: 'images',
+  images: [],
+  docs: [],
+  files: [],
+  folders: [], // {kind, folder, count, size, addedAt}: big folders, one row each
+  open: new Set(), // "kind/folder" of those unfolded
+  inside: new Map(), // the same key -> their files, once they arrive
+  total: 0,
+  waiting: false, // the pictures are still being looked for
+};
 
 // Pictures never travel with the grid: each cell asks for its own image when it
 // nears the screen, keeps a small thumbnail and lets the full one go. A phone
@@ -2089,7 +2122,7 @@ function bindSeg(id, onChange) {
 
 function openAttachments() {
   if (!activeChatId) return;
-  attState = { ...attState, images: [], docs: [], total: 0, offset: 0 };
+  attState = { ...attState, images: [], docs: [], files: [], folders: [], open: new Set(), inside: new Map(), total: 0, waiting: true };
   $('attachments-panel').hidden = false;
   $('att-body').innerHTML = '<div class="att-empty">loading…</div>';
   requestAttachments(0);
@@ -2104,6 +2137,80 @@ function requestAttachments(offset) {
   });
 }
 
+let inboxTimer = null;
+/** The lists again, without the pictures; a burst of changes is one question. */
+function refreshInbox() {
+  clearTimeout(inboxTimer);
+  inboxTimer = setTimeout(() => {
+    if (!activeChatId || $('attachments-panel').hidden) return;
+    sendTo(chatHostId(activeChatId), { type: 'attachments', chatId: activeChatId, scope: seg('att-scope'), offset: 0, lists: true });
+  }, 300);
+}
+
+function requestFolder(key) {
+  const cut = key.indexOf('/');
+  sendTo(chatHostId(activeChatId), {
+    type: 'attachments',
+    chatId: activeChatId,
+    scope: seg('att-scope'),
+    offset: 0,
+    kind: key.slice(0, cut),
+    folder: key.slice(cut + 1),
+  });
+}
+
+/** Rows and folded folders in one list, newest first; an open folder is followed by its files. */
+function withFolders(kind, items) {
+  const folders = attState.folders.filter((f) => f.kind === kind);
+  const out = [];
+  for (const it of [...items, ...folders].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))) {
+    out.push(it);
+    if (it.count && attState.open.has(`${kind}/${it.folder}`))
+      for (const inner of attState.inside.get(`${kind}/${it.folder}`) ?? []) out.push({ ...inner, rel: inner.rel.slice(it.folder.length + 1), nested: true });
+  }
+  return out;
+}
+
+function folderRow({ kind, folder, count, size, addedAt }) {
+  const key = `${kind}/${folder}`;
+  const open = attState.open.has(key);
+  const row = el('div', 'att-doc att-folder', '');
+  row.append(el('div', 'att-ext', open ? '📂' : '📁'));
+  const info = el('div', 'att-doc-info', '');
+  info.append(el('div', 'att-doc-name', folder));
+  const loading = open && !attState.inside.has(key) ? 'loading…' : null;
+  info.append(
+    el('div', 'att-doc-meta', [`${count} files`, formatSize(size), new Date(addedAt).toLocaleDateString(), loading].filter(Boolean).join(' · '))
+  );
+  row.append(info, el('div', 'att-fold', open ? '▾' : '▸'));
+  row.onclick = () => {
+    if (open) attState.open.delete(key);
+    else {
+      attState.open.add(key);
+      requestFolder(key);
+    }
+    renderAttachments2();
+  };
+  return row;
+}
+
+/** ✕: off the list, and it stays off, though the file is still in the folder. */
+function dropButton(item) {
+  const drop = el('button', 'att-doc-drop', '✕');
+  drop.title = 'remove from the inbox (the file stays on disk)';
+  drop.onclick = (e) => {
+    e.stopPropagation();
+    sendTo(chatHostId(activeChatId), { type: 'remove_artifact', path: item.path });
+    const others = (list) => list.filter((d) => d.path !== item.path);
+    attState.docs = others(attState.docs);
+    attState.files = others(attState.files);
+    for (const [key, list] of attState.inside) attState.inside.set(key, others(list));
+    renderAttachments2();
+    refreshInbox(); // a folder's count has changed as well
+  };
+  return drop;
+}
+
 function renderAttachments2() {
   const body = $('att-body');
   body.innerHTML = '';
@@ -2113,7 +2220,7 @@ function renderAttachments2() {
     const mineOnly = seg('att-filter') === 'mine';
     const shown = attState.images.filter((i) => !mineOnly || i.mine);
     if (!shown.length) {
-      body.append(el('div', 'att-empty', 'no images here yet'));
+      body.append(el('div', 'att-empty', attState.waiting ? 'loading…' : 'no images here yet'));
       return;
     }
     const grid = el('div', 'att-grid', '');
@@ -2148,17 +2255,22 @@ function renderAttachments2() {
   }
 
   if (attState.tab === 'files') {
-    if (!attState.files.length) {
-      body.append(el('div', 'att-empty', 'nothing here yet — files you attach to a message land here'));
+    const rows = withFolders('files', attState.files);
+    if (!rows.length) {
+      body.append(el('div', 'att-empty', 'nothing here yet — files you attach and files left in .remaude land here'));
       return;
     }
-    for (const file of attState.files) {
+    for (const file of rows) {
+      if (file.count) {
+        body.append(folderRow(file));
+        continue;
+      }
       const ext = (file.name.split('.').pop() ?? '').toLowerCase();
-      const row = el('div', 'att-doc', '');
+      const row = el('div', `att-doc${file.nested ? ' nested' : ''}`, '');
       row.dataset.path = file.path;
       row.append(el('div', `att-ext ext-${ext}`, ext.slice(0, 4)));
       const info = el('div', 'att-doc-info', '');
-      info.append(el('div', 'att-doc-name', file.name));
+      info.append(el('div', 'att-doc-name', file.uploaded ? file.name : (file.rel ?? file.name)));
       info.append(
         el(
           'div',
@@ -2176,27 +2288,33 @@ function renderAttachments2() {
         sendTo(chatHostId(activeChatId), { type: 'read_artifact', path: file.path, asText: false });
       };
       row.append(down);
+      if (!file.uploaded) row.append(dropButton(file));
       row.onclick = () => sendTo(chatHostId(activeChatId), { type: 'read_artifact', path: file.path, asText: false });
       body.append(row);
     }
     return;
   }
 
-  if (!attState.docs.length) {
+  const rows = withFolders('docs', attState.docs);
+  if (!rows.length) {
     body.append(
       el('div', 'att-empty', 'no documents yet — they appear here when a written file is marked for you')
     );
     return;
   }
-  for (const doc of attState.docs) {
+  for (const doc of rows) {
+    if (doc.count) {
+      body.append(folderRow(doc));
+      continue;
+    }
     const ext = (doc.name.split('.').pop() ?? '').toLowerCase();
-    const row = el('div', `att-doc${doc.missing ? ' missing' : ''}`, '');
+    const row = el('div', `att-doc${doc.missing ? ' missing' : ''}${doc.nested ? ' nested' : ''}`, '');
     row.dataset.path = doc.path; // lets the comment badges find this row
     row.append(el('div', `att-ext ext-${ext}`, ext.slice(0, 4)));
     const info = el('div', 'att-doc-info', '');
     info.append(el('div', 'att-doc-name', doc.title ?? doc.name));
     const meta = [
-      doc.name,
+      doc.uploaded ? doc.name : (doc.rel ?? doc.name),
       doc.missing ? 'missing on disk' : formatSize(doc.size),
       doc.uploaded ? 'attached here' : null,
       new Date(doc.addedAt).toLocaleDateString(),
@@ -2214,16 +2332,8 @@ function renderAttachments2() {
     };
     row.append(down);
 
-    const drop = el('button', 'att-doc-drop', '✕');
-    drop.title = 'remove from the inbox (the file stays on disk)';
-    drop.onclick = (e) => {
-      e.stopPropagation();
-      sendTo(chatHostId(activeChatId), { type: 'remove_artifact', path: doc.path });
-      attState.docs = attState.docs.filter((d) => d.path !== doc.path);
-      renderAttachments2();
-    };
     // an attachment is not an inbox entry: taking it off the list would only bring it back
-    if (!doc.uploaded) row.append(drop);
+    if (!doc.uploaded) row.append(dropButton(doc));
 
     if (!doc.missing)
       row.onclick = () =>

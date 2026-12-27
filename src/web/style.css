@@ -750,6 +750,9 @@ body.resizing { user-select: none; cursor: col-resize; }
 .att-ext.ext-pdf, .att-ext.ext-zip { background: var(--yellow); }
 .att-ext.ext-json, .att-ext.ext-csv { background: var(--green); }
 .att-doc-info { min-width: 0; flex: 1; }
+.att-doc.nested { padding-left: 30px; }
+.att-folder .att-ext { background: var(--bg-3); font-size: 22px; }
+.att-fold { color: var(--dim); padding: 4px 8px; flex-shrink: 0; }
 .att-doc-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-doc-meta { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att-doc-drop {

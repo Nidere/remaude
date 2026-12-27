@@ -67,7 +67,8 @@ Working software, in daily use. To run your own instance, see [DEPLOY.md](DEPLOY
 
 ### Files and documents
 - An attachments panel per chat or project: image gallery with zoom, document
-  inbox, and a file explorer for the project.
+  inbox, and a file explorer for the project. The inbox follows `.remaude/` on
+  disk, subfolders included, so a file is there whatever made it.
 - Inline comment threads on documents are stored next to the document
   (`*.comments.json`), so the discussion travels with the repository.
 

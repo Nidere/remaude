@@ -26,19 +26,21 @@ import { WebSocketServer } from 'ws';
 import { HostAgent } from './agent.js';
 import {
   listSessions,
+  sessionIds,
   loadHistory,
   sessionFile,
   mapEntry,
   listAllSessionFiles,
   searchSessionFile,
   slugFor,
-  collectImages,
   isSessionId,
   copySession,
 } from './transcripts.js';
 import { DEFAULT_PROFILE, createProfile, profileDir, profileEnv, nameComplaint } from './profiles.js';
 import { RelayLink } from './relay-link.js';
 import { startNotifyInbox } from './notify-inbox.js';
+import { InboxIndex, foldFolders } from './inbox-index.js';
+import { ImageIndex } from './image-index.js';
 import { listExtensions, manifestOf, buildPage, runCommand, runAction, projectFile } from './extensions.js';
 import { TurnTags } from './turn-tags.js';
 import { ChatHistories } from './chat-histories.js';
@@ -768,6 +770,7 @@ agent.on('chat_status', ({ chatId, status }) => {
   // The session is over — put to sleep, fallen over, or closed. Whatever it had
   // out there died with it, and nothing will ever report back.
   if (status === 'sleeping' || status === 'closed') endAgents(chatId);
+  if (status === 'idle') lastWorked.set(chatId, Date.now());
   broadcast({ type: 'chat_status', chatId, status });
 });
 agent.on('chat_error', ({ chatId, error }) =>
@@ -775,10 +778,11 @@ agent.on('chat_error', ({ chatId, error }) =>
 );
 
 // ---------- inbox of documents written for the user ----------
-// Marked files (a `<!-- remaude -->` first line) and anything under .remaude/
-// are indexed as they are written, so nothing has to be scanned later. The
-// index keeps paths only — content is always read from disk, since the file
-// may have changed or moved on since.
+// Two sources. Marked files (a `<!-- remaude -->` first line) anywhere in a
+// project are recorded as a session writes them, together with the chat. What
+// lies under .remaude/ is followed on disk (inbox-index.js), whoever put it
+// there and however; the record here only adds whose it is. Content is always
+// read from disk, since the file may have changed or moved on since.
 
 const ARTIFACTS_PATH = join(homedir(), '.remaude', 'artifacts.json');
 const INBOX_MARKER = '<!-- remaude -->';
@@ -875,6 +879,8 @@ function rememberArtifact(path, chatId, { uploaded = false } = {}) {
   const abs = resolve(path);
   ensureInboxIgnored(abs);
   const chat = findChatSafe(chatId);
+  claimed.set(abs.toLowerCase(), Date.now());
+  if (dismissed.delete(abs.toLowerCase())) saveDismissed(); // written again, or asked for: it is back
   const existing = artifacts.find((a) => a.path.toLowerCase() === abs.toLowerCase());
   const entry = {
     path: abs,
@@ -891,6 +897,110 @@ function rememberArtifact(path, chatId, { uploaded = false } = {}) {
   saveArtifacts();
   broadcast({ type: 'artifact_added', artifact: entry });
 }
+
+// Taken off the list by the owner. The files are still in .remaude/, so without
+// this the folder would put them straight back.
+const DISMISSED_PATH = join(dirname(CONFIG_PATH), 'inbox-dismissed.json');
+const dismissed = new Set(
+  (() => {
+    try {
+      return JSON.parse(readFileSync(DISMISSED_PATH, 'utf-8'));
+    } catch {
+      return [];
+    }
+  })()
+);
+function saveDismissed() {
+  mkdirSync(dirname(DISMISSED_PATH), { recursive: true });
+  writeFile(DISMISSED_PATH, JSON.stringify([...dismissed], null, 2)).catch(() => {});
+}
+
+const claimed = new Map(); // lowercased path -> when a chat was recorded as its author by name
+const lastWorked = new Map(); // chatId -> when its turn ended
+
+/** The one chat working in this project now, or a moment ago. Two of them, and nobody can say whose a file is. */
+function soleWorker(project) {
+  const chats = [...(agent.findProject(project)?.chats.values() ?? [])].filter(
+    (c) =>
+      c.status === 'thinking' ||
+      c.status === 'waiting_permission' ||
+      backgroundWork.get(c.id)?.length ||
+      Date.now() - (lastWorked.get(c.id) ?? 0) < 2000
+  );
+  return chats.length === 1 ? chats[0].id : null;
+}
+
+const inboxIndex = new InboxIndex({
+  author: soleWorker,
+  onChange(project, added) {
+    const byPath = new Map(artifacts.map((a) => [a.path.toLowerCase(), a]));
+    let credited = false;
+    for (const { path, author } of added) {
+      const key = path.toLowerCase();
+      const chat = author && findChatSafe(author);
+      // an upload or a Write names its chat itself, and knows better
+      if (!chat || dismissed.has(key) || Date.now() - (claimed.get(key) ?? 0) < 10_000) continue;
+      const entry = {
+        path,
+        chatId: chat.id,
+        sessionId: chat.sessionId ?? chat.resumeId ?? null,
+        projectPath: chat.cwd,
+        title: inboxIndex.get(path)?.title ?? null,
+        addedAt: Date.now(),
+      };
+      if (byPath.has(key)) Object.assign(byPath.get(key), entry);
+      else artifacts.push(entry);
+      credited = true;
+    }
+    for (const [key, at] of claimed) if (Date.now() - at > 10_000) claimed.delete(key);
+    if (credited) saveArtifacts();
+    broadcast({ type: 'inbox_changed', projectPath: project });
+  },
+});
+
+/** Start following a project's inbox, and forget records of files that left it while nobody was looking. */
+async function followInbox(project) {
+  await inboxIndex.watch(project);
+  const root = join(resolve(project), '.remaude').toLowerCase() + sep;
+  const before = artifacts.length;
+  artifacts = artifacts.filter((a) => !a.path.toLowerCase().startsWith(root) || inboxIndex.get(a.path) || existsSync(a.path));
+  if (artifacts.length !== before) saveArtifacts();
+}
+
+/** Everything the inbox holds for a project: its .remaude/ folder, and marked files from elsewhere. */
+function inboxOf(project) {
+  const root = join(project, '.remaude').toLowerCase() + sep;
+  const byPath = new Map(artifacts.map((a) => [a.path.toLowerCase(), a]));
+  const out = [];
+  for (const f of inboxIndex.list(project)) {
+    const key = f.path.toLowerCase();
+    if (dismissed.has(key)) continue;
+    const a = byPath.get(key);
+    const by = a ?? fileChats[key];
+    out.push({
+      path: f.path,
+      rel: f.rel,
+      name: basename(f.path),
+      size: f.size,
+      title: f.title,
+      addedAt: a?.addedAt ?? f.addedAt,
+      projectPath: project,
+      chatId: by?.chatId ?? null,
+      sessionId: by?.sessionId ?? null,
+      uploaded: Boolean(a?.uploaded) || f.rel.startsWith('uploads/'),
+      record: a,
+    });
+  }
+  for (const a of artifacts) {
+    if (resolve(a.projectPath ?? '') !== project || a.path.toLowerCase().startsWith(root)) continue;
+    const size = sizeOf(a.path);
+    out.push({ ...a, name: basename(a.path), size, missing: size === null, record: a });
+  }
+  return out;
+}
+
+const inInbox = (path) =>
+  !dismissed.has(resolve(path).toLowerCase()) && Boolean(artifactByPath(path) ?? inboxIndex.get(path));
 
 // ---------- which chat last worked on a file ----------
 // Asking Claude about a document is only worth anything in the session that
@@ -1469,23 +1579,17 @@ const turnTags = new TurnTags();
 // running when the turn ends was aborted. The sidebar shows these live, so the
 // bookkeeping lives here rather than being guessed at from the feed.
 
-// Parsed images per transcript, so paging a gallery does not re-read a
-// multi-megabyte file for every thumbnail. Dropped when the file changes.
-const imageCache = new Map(); // file -> {mtime, images}
+// Where every transcript's pictures are, so that opening the gallery reads only
+// what was said since it was last open (see image-index.js).
+const imageIndex = new ImageIndex(join(dirname(CONFIG_PATH), 'image-index.json'));
 
-function cachedImages(file) {
-  let mtime = 0;
-  try {
-    mtime = statSync(file).mtimeMs;
-  } catch {
-    return [];
-  }
-  const hit = imageCache.get(file);
-  if (hit && hit.mtime === mtime) return hit.images;
-  const images = collectImages(file);
-  imageCache.set(file, { mtime, images });
-  if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
-  return images;
+/** Once the host has settled, go over the transcripts nobody has opened yet, one at a time. */
+async function readPicturesAhead() {
+  for (const project of [...agent.projects.keys()])
+    for (const id of sessionIds(project)) {
+      const file = sessionFile(project, id);
+      if (file) await imageIndex.list(file).catch(() => {});
+    }
 }
 
 const pendingWrites = new Map(); // toolUseId -> file path, until the write reports back
@@ -2206,6 +2310,7 @@ const handlers = {
     const abs = resolve(path);
     mkdirSync(abs, { recursive: true });
     agent.addProject(abs);
+    followInbox(abs);
     if (!config.projects.includes(abs)) {
       config.projects.push(abs);
       saveConfig(config);
@@ -2241,6 +2346,7 @@ const handlers = {
       }
       agent.projects.delete(abs);
     }
+    inboxIndex.unwatch(abs);
     config.projects = (config.projects ?? []).filter((p) => resolve(p) !== abs);
     saveOpenChats(); // rebuilds the list of open chats from the live ones — the closed ones drop out
     broadcast(stateSnapshot());
@@ -2583,131 +2689,84 @@ const handlers = {
   },
 
   /**
-   * The attachments panel: pictures pulled straight out of the transcripts and
-   * documents from the inbox index. Scope is one chat or a whole project.
+   * The attachments panel: pictures out of the transcripts, and the inbox.
+   * Scope is one chat or a whole project. The lists are in memory and go out at
+   * once; the pictures follow, since a transcript may have grown.
+   *
+   * `folder` with `kind` asks for what is inside one folded folder, `lists`
+   * for the documents and files without the pictures.
    */
-  attachments(ws, { chatId, scope = 'chat', offset = 0, limit = 24 }) {
+  async attachments(ws, { chatId, scope = 'chat', offset = 0, limit = 24, lists = false, folder = null, kind = 'files' }) {
     const chat = findChat(chatId);
     const project = resolve(chat.cwd);
-    const sessions =
-      scope === 'project'
-        ? listSessions(project).map((s) => s.id)
-        : [chat.sessionId ?? chat.resumeId].filter(Boolean);
-
-    // Metadata only: a page of two dozen full-size screenshots is tens of
-    // megabytes, which is exactly what gets a phone's web app killed. The
-    // pictures themselves are fetched one at a time, as they scroll into view.
-    let images = [];
-    for (const sid of sessions) {
-      const file = sessionFile(project, sid);
-      if (file)
-        images.push(
-          ...cachedImages(file).map((img, index) => ({
-            sessionId: sid,
-            index,
-            ts: img.ts,
-            mine: img.mine,
-            mediaType: img.mediaType,
-          }))
-        );
-    }
-    images.sort((a, b) => new Date(b.ts ?? 0) - new Date(a.ts ?? 0));
-    const page = images.slice(offset, offset + limit);
 
     // A resumed session gets a fresh id, so a document written before a host
     // restart no longer matches by sessionId alone — the chain goes through
     // resumeId. A match through the old id also heals the entry in place, so
     // it survives the next restart too.
+    let healed = false;
     const inThisChat = (a) => {
       if (a.chatId === chatId || (a.sessionId && a.sessionId === chat.sessionId)) return true;
       if (!a.sessionId || a.sessionId !== chat.resumeId) return false;
-      a.chatId = chatId;
-      if (chat.sessionId) a.sessionId = chat.sessionId;
-      saveArtifacts();
+      if (a.record) {
+        a.record.chatId = chatId;
+        if (chat.sessionId) a.record.sessionId = chat.sessionId;
+        healed = true;
+      }
       return true;
     };
-    // Everything handed to this project from a browser. An upload is indexed
-    // with the chat it was given to; one from before that was recorded is
-    // matched through the file-chat log if it can be, and otherwise belongs to
-    // the project alone — shown under "project", never guessed into a chat.
-    const uploads = [];
-    let adopted = false;
-    try {
-      const dir = join(project, '.remaude', 'uploads');
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isFile() || entry.name === '.gitignore') continue;
-        const full = join(dir, entry.name);
-        if (artifactByPath(full)) continue;
-        const known = fileChats[full.toLowerCase()];
-        const st = statSync(full);
-        if (known?.chatId) {
-          artifacts.push({
-            path: full,
-            chatId: known.chatId,
-            sessionId: known.sessionId ?? null,
-            projectPath: known.projectPath ?? project,
-            title: entry.name.toLowerCase().endsWith('.md') ? docTitle(full) : null,
-            addedAt: known.at ?? st.mtimeMs,
-            uploaded: true,
-          });
-          adopted = true;
-          continue;
-        }
-        uploads.push({ path: full, name: entry.name, size: st.size, addedAt: st.mtimeMs, uploaded: true });
+
+    if (!offset) {
+      const mine = inboxOf(project)
+        .filter((a) => scope === 'project' || inThisChat(a))
+        .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))
+        .map(({ record, ...a }) => a);
+      if (healed) saveArtifacts();
+      // a document is a document whether it was written here or attached: both open in the viewer
+      const isDoc = (a) => a.path.toLowerCase().endsWith('.md');
+      const docs = foldFolders(mine.filter(isDoc));
+      const files = foldFolders(mine.filter((a) => !isDoc(a)));
+      if (folder !== null) {
+        const inside = mine.filter((a) => isDoc(a) === (kind === 'docs') && a.rel?.startsWith(`${folder}/`) && !a.uploaded);
+        return send(ws, { type: 'attachments_folder', chatId, scope, kind, folder, items: inside });
       }
-    } catch {
-      /* nothing has been handed over here yet */
+      send(ws, {
+        type: 'attachments',
+        chatId,
+        scope,
+        offset: 0,
+        docs: docs.rows,
+        files: files.rows,
+        folders: [
+          ...docs.folders.map((f) => ({ ...f, kind: 'docs' })),
+          ...files.folders.map((f) => ({ ...f, kind: 'files' })),
+        ],
+      });
+      if (lists) return;
     }
-    if (adopted) saveArtifacts();
-    const looseUploads = scope === 'project' ? uploads : [];
-    const asUpload = (u) => ({ ...u, projectPath: project, title: u.name.toLowerCase().endsWith('.md') ? docTitle(u.path) : null });
 
-    const mine = [
-      ...artifacts.filter((a) => (scope === 'project' ? resolve(a.projectPath ?? '') === project : inThisChat(a))),
-      ...looseUploads.map(asUpload),
-    ];
-    // a document is a document whether it was written here or attached: both open in the viewer
-    const docs = mine
-      .filter((a) => a.path.toLowerCase().endsWith('.md'))
-      .map((a) => {
-        let size = null;
-        let missing = true;
-        try {
-          const st = statSync(a.path);
-          size = st.size;
-          missing = false;
-        } catch {
-          /* the file is gone — say so rather than pretend */
-        }
-        return { ...a, size, missing, name: a.path.split(/[\\/]/).pop() };
-      })
-      .sort((a, b) => b.addedAt - a.addedAt);
-
-    // anything that is not a document: what was attached here, and whatever
-    // else was filed into the inbox
-    const files = mine
-      .filter((a) => !a.path.toLowerCase().endsWith('.md'))
-      .map((a) => ({ ...a, name: a.path.split(/[\\/]/).pop(), size: a.size ?? sizeOf(a.path) }))
-      .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0));
-
-    send(ws, {
-      type: 'attachments',
-      chatId,
-      scope,
-      images: page,
-      imagesTotal: images.length,
-      offset,
-      docs: offset ? [] : docs, // docs and files come with the first page only
-      files: offset ? [] : files,
-    });
+    // Metadata only: a page of two dozen full-size screenshots is tens of
+    // megabytes, which is exactly what gets a phone's web app killed. The
+    // pictures themselves are fetched one at a time, as they scroll into view.
+    const sessions = scope === 'project' ? sessionIds(project) : [chat.sessionId ?? chat.resumeId].filter(Boolean);
+    const images = [];
+    for (const sid of sessions) {
+      const file = sessionFile(project, sid);
+      if (!file) continue;
+      (await imageIndex.list(file)).forEach(({ ts, mine, mediaType }, index) =>
+        images.push({ sessionId: sid, index, ts, mine, mediaType })
+      );
+    }
+    images.sort((a, b) => new Date(b.ts ?? 0) - new Date(a.ts ?? 0) || b.index - a.index);
+    send(ws, { type: 'attachments', chatId, scope, offset, images: images.slice(offset, offset + limit), imagesTotal: images.length });
   },
 
   /** One picture out of a transcript, by the index the metadata carried. */
-  image(ws, { chatId, sessionId, index }) {
+  async image(ws, { chatId, sessionId, index }) {
     const project = resolve(findChat(chatId).cwd);
     const file = sessionFile(project, sessionId);
     if (!file) throw new Error('no such session'); // also rejects ids shaped like paths
-    const img = cachedImages(file)[index];
+    const img = await imageIndex.read(file, index);
     if (!img) throw new Error('no such image');
     send(ws, { type: 'image_data', sessionId, index, mediaType: img.mediaType, data: img.data });
   },
@@ -2726,7 +2785,7 @@ const handlers = {
       name: abs.split(/[\\/]/).pop(),
       text: text ? buf.toString('utf-8') : null,
       base64: text ? null : buf.toString('base64'),
-      inInbox: Boolean(artifactByPath(abs)),
+      inInbox: inInbox(abs),
     });
   },
 
@@ -2860,7 +2919,7 @@ const handlers = {
       text: asText ? buf.toString('utf-8') : null,
       base64: asText ? null : buf.toString('base64'),
       anchor: anchor ? decodeURIComponent(anchor) : null,
-      inInbox: Boolean(artifactByPath(target)),
+      inInbox: inInbox(target),
     });
   },
 
@@ -2955,6 +3014,10 @@ const handlers = {
     const abs = resolve(path).toLowerCase();
     artifacts = artifacts.filter((a) => a.path.toLowerCase() !== abs);
     saveArtifacts();
+    if (isInboxPath(abs)) {
+      dismissed.add(abs);
+      saveDismissed();
+    }
     broadcast({ type: 'artifact_removed', path: abs });
   },
 
@@ -3838,4 +3901,6 @@ httpServer.on('error', (e) => {
 });
 httpServer.listen(PORT, '127.0.0.1', () => {
   console.log(`[${new Date().toISOString()}] remaude host: http://localhost:${PORT} (pid ${process.pid})`);
+  for (const p of agent.projects.keys()) followInbox(p);
+  setTimeout(readPicturesAhead, 30_000).unref();
 });
